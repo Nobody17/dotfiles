@@ -50,9 +50,12 @@ codex/.codex/skills/*
 !codex/.codex/skills/orchestrate-tickets
 !codex/.codex/skills/herdr-pane-mute
 
-# Antigravity: track only the shared instructions link. The installer
-# links skills/ and GEMINI.md (local.md) on each machine.
+# Antigravity: track only the shared instructions link and CLI status line.
+# The installer links skills/, GEMINI.md (local.md), and settings.json statusLine.
 antigravity/.gemini/*
+!antigravity/.gemini/antigravity-cli/
+antigravity/.gemini/antigravity-cli/*
+!antigravity/.gemini/antigravity-cli/statusline-command.py
 !antigravity/.gemini/config/
 antigravity/.gemini/config/*
 !antigravity/.gemini/config/AGENTS.md

@@ -442,6 +442,25 @@ if contains -- bat $selected_packages; and command --query bat; and test -d $HOM
     end
 end
 
+set --local agent_instruction_packages agents antigravity codex pi
+set --local selected_agent_packages
+for package_name in $agent_instruction_packages
+    if contains -- $package_name $selected_packages
+        set --append selected_agent_packages $package_name
+    end
+end
+if test (count $selected_agent_packages) -gt 0; and command --query python3; and test -f "$repository_root/!install/agent-instructions.py"
+    set --local installer_output (python3 "$repository_root/!install/agent-instructions.py" 2>&1)
+    if test $status -eq 0
+        echo "  • The script configured agent instructions and the Antigravity status bar."
+    else
+        echo "  • ⚠️  \"!install/agent-instructions.py\" stopped:"
+        for line in $installer_output
+            echo "      $line"
+        end
+    end
+end
+
 if contains -- mise $selected_packages; and command --query mise; and test -f $HOME/.config/mise/config.toml
     echo "  • The mise configuration can list new tools. Install them:"
     echo "      mise install"

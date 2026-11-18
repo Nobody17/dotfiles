@@ -15,15 +15,18 @@ outside the repository. Each application adds their contents automatically:
 - Codex runs a global `SessionStart` hook which outputs the file as developer
   context on startup, resume, clear, and compaction. No matcher restricts it.
 
-Install the shared links with `./stow.fish --no-adopt agents codex antigravity claude pi`, then run
-`python3 '!install/agent-instructions.py'`. The installer preserves existing
-Codex hooks and local instructions. It also links
+Install the shared links with `./stow.fish --no-adopt agents codex antigravity claude pi`;
+`stow.fish` (and `!install/install.fish`) runs `python3 '!install/agent-instructions.py'`
+automatically. The installer preserves existing
+Codex hooks, Antigravity CLI settings, and local instructions. It also links
 `~/.gemini/config/skills` to `~/.agents/skills`, so the Antigravity app and
 the `agy` CLI (installed by mise) see every shared skill. It adds
 `"agentMode": "auto"` and `read_file` permissions for the shared skill folders to
 `~/.gemini/antigravity-cli/settings.json`, so agy starts in Auto mode and reads global skills
-without prompting. The repo does not track that file, because agy writes machine-local data into
-it. If the file already has an `agentMode` or permission rules, the installer keeps them. It stops if
+without prompting. It also sets `statusLine` in that file to run
+`~/.gemini/antigravity-cli/statusline-command.py`. The repo does not track that file, because agy
+writes machine-local data into it. If the file already has an `agentMode` or permission rules, the
+installer keeps them. It stops if
 Antigravity already has its own skills folder or `GEMINI.md`. It stops if Pi already has a different
 appended system prompt, so those instructions can be merged deliberately.
 

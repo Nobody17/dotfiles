@@ -12,7 +12,7 @@ the root `.gitignore`: Codex CLI 0.165.0 skips an individually symlinked
 
 Third-party skills installed into `~/.agents/skills/` stay outside the repo.
 Use `./stow.fish --no-adopt agents claude codex antigravity pi` to avoid adopting installed
-files, then `python3 '!install/agent-instructions.py'` for automatic local
-context loading. `~/.agents/local.md` is machine-local and never stowed.
+files; `stow.fish` also runs `!install/agent-instructions.py` automatically for local
+context loading and the Antigravity CLI status bar. `~/.agents/local.md` is machine-local and never stowed.
 
 See [the loading setup](../codex/README.md) for each agent and Codex hook trust.

@@ -81,7 +81,7 @@ end
 # their sources into ~/.agents/skills; needs npx from step 3.
 run_step agent-skills.fish
 
-# 5. Herdr agent hooks and machine-local agent instruction links
+# 5. Herdr agent hooks, machine-local agent links, Codex hook, and Antigravity CLI status bar
 if command -q herdr
     echo "==> herdr-integrations.py"
     python3 herdr-integrations.py; or exit 1

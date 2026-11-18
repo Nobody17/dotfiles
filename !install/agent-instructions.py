@@ -3,6 +3,12 @@
 import json
 from pathlib import Path
 
+ANTIGRAVITY_STATUS_LINE = {
+    "type": "command",
+    "command": 'if [ -f "$HOME/.gemini/antigravity-cli/statusline-command.py" ]; then python3 "$HOME/.gemini/antigravity-cli/statusline-command.py"; fi',
+    "enabled": True,
+    "stack_with_default": False,
+}
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,6 +28,11 @@ def with_auto_agent_mode(settings: dict) -> dict:
     """agy settings that start sessions in Auto mode, unless this machine already chose a mode."""
     # agy 1.5.7 made Auto the default, but only where no mode is saved; earlier versions start in Default.
     return settings if "agentMode" in settings else {**settings, "agentMode": "auto"}
+
+
+def with_status_line(settings: dict) -> dict:
+    """agy settings whose status bar runs the stowed statusline-command.py."""
+    return {**settings, "statusLine": ANTIGRAVITY_STATUS_LINE}
 
 
 def skill_read_allow_rules(home: Path, repository_root: Path = REPOSITORY_ROOT) -> list[str]:
@@ -92,17 +103,22 @@ def install(home: Path, repository_root: Path = REPOSITORY_ROOT) -> None:
         raise RuntimeError(f"Move these Antigravity files away before installing: {blocked}")
     # agy writes trustedWorkspaces into this file, so the repo cannot own it; merge defaults instead.
     agy_settings_path = home / ".gemini/antigravity-cli/settings.json"
-    agy_settings = json.loads(agy_settings_path.read_text()) if agy_settings_path.exists() else {}
+    raw_agy_settings = agy_settings_path.read_text().strip() if agy_settings_path.exists() else ""
+    agy_settings = json.loads(raw_agy_settings) if raw_agy_settings else {}
     if not isinstance(agy_settings, dict):
         raise ValueError("agy settings must be a JSON object")
-    wanted_agy_settings = with_skill_read_permissions(
-        with_auto_agent_mode(agy_settings),
-        home,
-        repository_root,
+    agy_status_line_changed = agy_settings.get("statusLine") != ANTIGRAVITY_STATUS_LINE
+    wanted_agy_settings = with_status_line(
+        with_skill_read_permissions(
+            with_auto_agent_mode(agy_settings),
+            home,
+            repository_root,
+        )
     )
 
     hooks_path = home / ".codex/hooks.json"
-    configuration = json.loads(hooks_path.read_text()) if hooks_path.exists() else {}
+    raw_hooks = hooks_path.read_text().strip() if hooks_path.exists() else ""
+    configuration = json.loads(raw_hooks) if raw_hooks else {}
     groups = configuration.setdefault("hooks", {}).setdefault("SessionStart", [])
     group = {
         "hooks": [{
@@ -125,6 +141,7 @@ def install(home: Path, repository_root: Path = REPOSITORY_ROOT) -> None:
         groups.append(group)
 
     local.parent.mkdir(parents=True, exist_ok=True)
+    (home / ".agents/skills").mkdir(parents=True, exist_ok=True)
     if previous.exists():
         if not local.exists():
             previous.rename(local)
@@ -140,6 +157,10 @@ def install(home: Path, repository_root: Path = REPOSITORY_ROOT) -> None:
     make_links(links)
     if wanted_agy_settings != agy_settings:
         agy_settings_path.parent.mkdir(parents=True, exist_ok=True)
+        if agy_status_line_changed and agy_settings_path.exists():
+            backup = agy_settings_path.with_name("settings.json.before-statusline")
+            if not backup.exists():
+                backup.write_bytes(agy_settings_path.read_bytes())
         agy_settings_path.touch(mode=0o600)
         agy_settings_path.write_text(json.dumps(wanted_agy_settings, indent=2) + "\n")
     if changed or migrated:
@@ -154,7 +175,7 @@ def install(home: Path, repository_root: Path = REPOSITORY_ROOT) -> None:
 if __name__ == "__main__":
     install(Path.home())
     print(
-        "Installed Pi prompt link, Antigravity links, agy defaults (Auto mode + skill read permissions) "
-        "and Codex SessionStart hook."
+        "Installed Pi prompt link, Antigravity links, agy defaults (Auto mode, skill read permissions, "
+        "statusLine) and Codex SessionStart hook."
     )
     print("In Codex, review and trust 'Loading machine-local instructions' with /hooks.")

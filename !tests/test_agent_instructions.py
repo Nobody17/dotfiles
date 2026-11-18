@@ -2,12 +2,17 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 
 
-INSTALLER = Path(__file__).resolve().parents[1] / "!install/agent-instructions.py"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+INSTALLER = REPOSITORY_ROOT / "!install/agent-instructions.py"
+STOW_SCRIPT = REPOSITORY_ROOT / "stow.fish"
 
 
 def load_installer():
@@ -51,6 +56,73 @@ class AntigravityLinkTests(unittest.TestCase):
             self.installer.install(self.home)
         self.assertFalse(own_skills.is_symlink())
         self.assertFalse((self.home / ".codex/hooks.json").exists())
+        self.assertFalse((self.home / ".gemini/antigravity-cli/settings.json").exists())
+
+    def test_install_configures_antigravity_statusline_and_preserves_other_settings(self):
+        settings_path = self.home / ".gemini/antigravity-cli/settings.json"
+        settings_path.parent.mkdir(parents=True)
+        settings_path.write_text(json.dumps({"agentMode": "auto"}, indent=2) + "\n")
+
+        self.installer.install(self.home)
+
+        installed_settings = json.loads(settings_path.read_text())
+        self.assertEqual(installed_settings["agentMode"], "auto")
+        self.assertEqual(
+            installed_settings["statusLine"],
+            self.installer.ANTIGRAVITY_STATUS_LINE,
+        )
+        backup_path = self.home / ".gemini/antigravity-cli/settings.json.before-statusline"
+        self.assertTrue(backup_path.exists())
+        self.assertEqual(json.loads(backup_path.read_text()), {"agentMode": "auto"})
+
+    def test_install_replaces_existing_antigravity_statusline_and_keeps_backup(self):
+        settings_path = self.home / ".gemini/antigravity-cli/settings.json"
+        settings_path.parent.mkdir(parents=True)
+        previous_settings = {
+            "agentMode": "auto",
+            "statusLine": {"enabled": False},
+        }
+        settings_path.write_text(json.dumps(previous_settings, indent=2) + "\n")
+
+        self.installer.install(self.home)
+
+        installed_settings = json.loads(settings_path.read_text())
+        self.assertEqual(installed_settings["agentMode"], "auto")
+        self.assertEqual(
+            installed_settings["statusLine"],
+            self.installer.ANTIGRAVITY_STATUS_LINE,
+        )
+        backup_path = self.home / ".gemini/antigravity-cli/settings.json.before-statusline"
+        self.assertEqual(json.loads(backup_path.read_text()), previous_settings)
+
+    @unittest.skipUnless(
+        shutil.which("fish") and shutil.which("stow"),
+        "fish and stow are required",
+    )
+    def test_stow_antigravity_automatically_links_script_and_configures_statusline(self):
+        environment = dict(os.environ, HOME=str(self.home))
+        completed_process = subprocess.run(
+            ["fish", "--no-config", str(STOW_SCRIPT), "--no-adopt", "antigravity"],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+
+        self.assertEqual(
+            completed_process.returncode,
+            0,
+            completed_process.stdout + completed_process.stderr,
+        )
+        linked_script = self.home / ".gemini/antigravity-cli/statusline-command.py"
+        self.assertTrue(linked_script.is_symlink())
+        settings_path = self.home / ".gemini/antigravity-cli/settings.json"
+        installed_settings = json.loads(settings_path.read_text())
+        self.assertEqual(
+            installed_settings["statusLine"],
+            self.installer.ANTIGRAVITY_STATUS_LINE,
+        )
 
 
 class AntigravityAgentModeTests(unittest.TestCase):
@@ -82,6 +154,7 @@ class AntigravityAgentModeTests(unittest.TestCase):
             {
                 "agentMode": "auto",
                 "permissions": {"allow": self.expected_skill_rules},
+                "statusLine": self.installer.ANTIGRAVITY_STATUS_LINE,
             },
         )
 
@@ -110,6 +183,7 @@ class AntigravityAgentModeTests(unittest.TestCase):
                     "allow": ["command(git)", *self.expected_skill_rules],
                     "deny": ["command(rm -rf)"],
                 },
+                "statusLine": self.installer.ANTIGRAVITY_STATUS_LINE,
             },
         )
 
