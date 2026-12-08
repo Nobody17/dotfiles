@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import unittest.mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "agents/.agents/skills/orchestrate-tickets/scripts/launch-agent.py"
 SPECIFICATION = importlib.util.spec_from_file_location("launch_agent", SCRIPT)
@@ -56,6 +57,25 @@ class WaitForSessionTests(unittest.TestCase):
 
         self.assertIsNone(agent)
         self.assertEqual(clock.now, 5)
+
+
+class SideSessionTests(unittest.TestCase):
+    def test_records_nothing_without_a_ledger(self):
+        launch_agent.update_session(None, "w1:p1", {"name": "side"})
+
+    def test_requires_a_role_with_a_ledger(self):
+        with unittest.mock.patch("sys.argv", ["launch-agent.py", "--ledger", "ledger.json", "--workspace", "w1",
+                                              "--cwd", ".", "--name", "side", "--permission-mode", "auto"]):
+            with self.assertRaises(SystemExit), unittest.mock.patch("sys.stderr"):
+                launch_agent.parse_arguments()
+
+    def test_accepts_a_side_session_with_a_prompt_file(self):
+        with unittest.mock.patch("sys.argv", ["launch-agent.py", "--workspace", "w1", "--cwd", ".", "--name", "side",
+                                              "--permission-mode", "auto", "--prompt-file", "task.txt"]):
+            arguments = launch_agent.parse_arguments()
+
+        self.assertIsNone(arguments.ledger)
+        self.assertEqual(arguments.prompt_file, Path("task.txt"))
 
 
 if __name__ == "__main__":

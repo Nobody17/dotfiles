@@ -81,7 +81,7 @@ def starter_ledger(arguments, run_directory, repository, base_sha):
                      'worktree_start': None, 'worktree_remove': 'git worktree remove {path}'},
         'decisions': [], 'shared_interfaces': {},
         'validation': {'test_command': TO_FILL, 'ticket_checks': TO_FILL, 'integration_fast_checks': TO_FILL,
-                       'integration_budget_seconds': 60, 'final_full_validation': TO_FILL,
+                       'integration_budget_seconds': 60, 'final_full_validation': TO_FILL, 'final_once_validation': TO_FILL,
                        'worktree_runtime_cleanup': TO_FILL, 'must_contain': {'test_command': []}},
         'heavy_jobs': {'slots': 1, 'review_after_minutes': arguments.review_after_minutes,
                        'lock': f'{run_directory}/heavy-job.lock', 'stop_cleanup': TO_FILL,

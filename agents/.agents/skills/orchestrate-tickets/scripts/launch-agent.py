@@ -3,6 +3,11 @@
 
 Usage: launch-agent.py --ledger <ledger.json> --workspace <herdr-workspace> --cwd <worktree>
                        --name <agent-name> --role <role> --permission-mode <mode> [--model <model>]
+       launch-agent.py --workspace <herdr-workspace> --cwd <directory> --name <agent-name>
+                       --permission-mode <mode> [--model <model>] [--prompt-file <file>]
+
+The second form starts a side session outside a run: nothing is recorded, and the text of
+--prompt-file is sent as the first prompt once the session is live.
 
 Order, write-ahead: create the tab with --no-focus, record pane and tab under
 ledger.resources.sessions (status "starting"), mute the pane, start Claude with the pinned
@@ -27,14 +32,18 @@ SESSION_WAIT_SECONDS = 30
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--ledger', required=True, type=Path)
+    parser.add_argument('--ledger', type=Path, help='omit for a side session outside a run')
     parser.add_argument('--workspace', required=True)
     parser.add_argument('--cwd', required=True, type=Path)
     parser.add_argument('--name', required=True, help='Herdr agent name; starts with the run prefix that watch-run.py uses')
-    parser.add_argument('--role', required=True, help='ledger role, for example a ticket ID, i07-1, or f01')
+    parser.add_argument('--role', help='ledger role, for example a ticket ID, i07-1, or f01; required with --ledger')
+    parser.add_argument('--prompt-file', type=Path, help='text to send as the first prompt')
     parser.add_argument('--permission-mode', required=True, help='the mode the user approved for the run')
     parser.add_argument('--model', default='claude-opus-5-5')
-    return parser.parse_args()
+    arguments = parser.parse_args()
+    if arguments.ledger and not arguments.role:
+        parser.error('--role is required with --ledger')
+    return arguments
 
 
 def herdr(arguments):
@@ -61,6 +70,8 @@ def wait_for_session(agent, fetch_agent, timeout_seconds=SESSION_WAIT_SECONDS, s
 
 
 def update_session(ledger_path, pane_id, record):
+    if ledger_path is None:
+        return
     ledger = json.loads(ledger_path.read_text())
     sessions = ledger.setdefault('resources', {}).setdefault('sessions', [])
     existing = next((session for session in sessions if session.get('pane_id') == pane_id), None)
@@ -80,6 +91,7 @@ def main():
     worktree = arguments.cwd.resolve()
     if not worktree.is_dir():
         sys.exit(f'no directory: {worktree}')
+    first_prompt = arguments.prompt_file.read_text().strip() if arguments.prompt_file else None
     created = herdr(['tab', 'create', '--workspace', arguments.workspace, '--cwd', str(worktree),
                      '--label', arguments.name, '--no-focus'])
     pane_id = created['root_pane']['pane_id']
@@ -97,6 +109,8 @@ def main():
     record.update(status='live', session_id=session_value(agent), cwd=agent['cwd'],
                   started_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
     update_session(arguments.ledger, pane_id, record)
+    if first_prompt:
+        herdr(['agent', 'prompt', arguments.name, first_prompt])
     print(json.dumps(record, indent=2))
     return 0
 
