@@ -82,6 +82,11 @@ if set -q ANDROID_HOME
 end
 
 if status is-interactive
+    # Let terminal apps use color even if Herdr inherited NO_COLOR at startup.
+    if test "$HERDR_ENV" = 1
+        set --erase --global NO_COLOR
+    end
+
     # Aliases, key bindings and the fastfetch greeting. Also adds
     # ~/.local/bin and ~/.cargo/bin to PATH, and points MANPAGER at bat.
     if test -f /usr/share/cachyos-fish-config/cachyos-config.fish
