@@ -1,5 +1,6 @@
 - Speak to the user in ASD-STE100 Simplified Technical English if the user talks in english
 - Don't commit unless explicitly asked to
-- Prefer pure functions
-- Use descriptive names; no single letters or abbreviations
-- When you drive another agent through Herdr, send a slash command (`/implement`, `/code-review`, ...) as its own `herdr agent prompt` and wait for it to load. Send the task text in a second prompt. A prompt that starts with the slash command and continues with text arrives as one bracketed paste; the agent reads it as plain text, not as a command, and skills marked `disable-model-invocation` cannot be loaded by the agent itself.
+- Copy-paste shell commands: keep every line under 70 characters and use `echo`/`printf` (never heredocs)
+- Code reviews: read and enforce personal coding standards in `~/.agents/CODING_STANDARDS.md` (pass this file to review sub-agents)
+- Herdr: send any slash command (`/implement`, `/code-review`, ...) as its own `herdr agent prompt`, wait for it to load, then send the task text separately (combined input arrives as plain text via bracketed paste)
+- Wayfinder with a local Markdown tracker: edit the ticket and map directly. When closing, verify the answer, status, dependencies and one visible map entry. At a superseded rule, link to the current decision.
