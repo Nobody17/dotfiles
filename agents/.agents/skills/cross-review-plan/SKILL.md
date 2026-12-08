@@ -56,6 +56,12 @@ temporäre Scratchpad-Datei. Er ist eine Übergabe, kein zusätzliches Plandokum
 Nenne den absoluten Ziel-Worktree sowie alle Quelldateien mit absoluten Pfaden
 beziehungsweise Tracker-Links mit ihrem gelesenen Inhalt.
 
+Wurde ein als lokaler Diff referenzierter Stand inzwischen committet, prüfe
+den Commit mit `git show <SHA> -- <Pfad>` im Ziel-Worktree. Suche vor der
+Übergabe in den einbezogenen Quellen und im Review-Kontext nach Verweisen auf
+den Diff und nach Aussagen zum Commit-Status. Aktualisiere die überholten
+Stellen für die Änderung, die der Commit tatsächlich enthält.
+
 Der Reviewer braucht:
 
 - das Ziel, den Ziel-Worktree und woran Erfolg gemessen wird
@@ -72,6 +78,9 @@ Prüfe zusätzlich in derselben Runde:
   überprüfbare Ergebnisse.
 - Tickets: eindeutige Akzeptanzkriterien, einzeln überprüfbare Ergebnisse,
   passende Größe und korrekte Blocker ohne Zyklen.
+  Gib dem Reviewer schon im ersten Auftrag die Gegenprobe mit: Welches plausible
+  Fehlverhalten würde das Kriterium ebenfalls erfüllen? Findet er eines, nennt
+  er den falschen Ablauf und die Beobachtung, die ihn vom geforderten unterscheidet.
 - Zusammenhang, wenn Spec und Tickets vorliegen: Der Reviewer stellt eine
   Zuordnung auf, die jede User Story und jede Anforderung der Spec, auch jedes
   Beispiel darin („zum Beispiel …“), auf mindestens ein Akzeptanzkriterium eines
