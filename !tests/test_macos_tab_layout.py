@@ -25,7 +25,10 @@ windows = json.loads(path.read_text())
 args = sys.argv[1:]
 if args[0] == 'list-windows':
     for window in windows:
-        print(str(window['id']) + '|' + window['layout'])
+        row = str(window['id']) + '|' + window['layout']
+        if '%{app-bundle-id}' in args[args.index('--format') + 1]:
+            row += '|' + window.get('bundle_id', 'com.mitchellh.ghostty')
+        print(row)
 elif args[0] == 'layout':
     if os.environ.get('FAIL_LAYOUT') == '1':
         sys.exit(1)
@@ -106,6 +109,13 @@ for w in json.loads(Path(os.environ['WINDOW_FIXTURE']).read_text()):
         self.assertEqual(windows[0]['layout'], 'tiling')
         windows[0]['layout'] = 'floating'
         self.assertEqual(self.run_helper(windows)[0]['layout'], 'floating')
+
+    def test_only_new_ghostty_window_is_tiled_beside_floating_emulator(self):
+        self.handled.write_text('')
+        emulator = dict(self.window(1, 'floating'), bundle_id='NULL-APP-BUNDLE-ID')
+        ghostty = self.window(2, 'floating', pid=777)
+        windows = self.run_helper([emulator, ghostty])
+        self.assertEqual([window['layout'] for window in windows], ['floating', 'tiling'])
 
     def test_existing_manual_float_is_preserved(self):
         self.handled.write_text('1\n')

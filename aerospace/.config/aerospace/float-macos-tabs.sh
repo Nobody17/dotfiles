@@ -73,7 +73,7 @@ tile_next_to_last_focused_window() {
 }
 
 visible_windows="$(aerospace list-windows --monitor all --workspace visible \
-    --format '%{window-id}|%{window-layout}')" || exit 0
+    --format '%{window-id}|%{window-layout}|%{app-bundle-id}')" || exit 0
 [ -n "$visible_windows" ] || exit 0
 
 # Without the helper each window becomes a group of its own. The script then
@@ -111,6 +111,7 @@ $1 == "visible" {
     split($2, fields, "|")
     identifier = fields[1]
     window_layout[identifier] = fields[2]
+    app_bundle_id[identifier] = fields[3]
     visible_identifiers[++visible_count] = identifier
     next
 }
@@ -143,7 +144,7 @@ END {
         smallest_tiled_identifier = ""
         smallest_identifier = ""
         on_screen_identifier = ""
-        group_has_unhandled_window = 0
+        group_has_new_ghostty_window = 0
         group_has_orphaned_tab = 0
 
         for (position = 1; position <= member_count; position++) {
@@ -156,8 +157,10 @@ END {
                 smallest_tiled_identifier = identifier
             if (is_on_screen[identifier] == 1 && on_screen_identifier == "")
                 on_screen_identifier = identifier
-            if (!(identifier in handled_windows))
-                group_has_unhandled_window = 1
+            # Only Ghostty starts floating so this helper can arrange its tabs.
+            # Other apps can have a deliberate floating rule, e.g. Android Emulator.
+            if (!(identifier in handled_windows) && app_bundle_id[identifier] == "com.mitchellh.ghostty")
+                group_has_new_ghostty_window = 1
             if (identifier in tab_floated_windows && is_on_screen[identifier] == 1)
                 group_has_orphaned_tab = 1
         }
@@ -169,7 +172,7 @@ END {
         # No member holds a tile. A group of tabs always needs an anchor.
         # Restore a single visible tab that lost its anchor. Without frame
         # evidence, leave known floating tabs alone until the helper recovers.
-        if (anchor_identifier == "" && (member_count > 1 || group_has_unhandled_window || group_has_orphaned_tab)) {
+        if (anchor_identifier == "" && (member_count > 1 || group_has_new_ghostty_window || group_has_orphaned_tab)) {
             anchor_identifier = (on_screen_identifier != "") \
                 ? on_screen_identifier : smallest_identifier
             print "tiling", anchor_identifier

@@ -79,6 +79,12 @@ if.app-id = 'com.mitchellh.ghostty'
 if.during-aerospace-startup = false
 run = ['layout floating']
 
+# Tiling the Android Emulator windows causes gray flashes during resizing.
+[[on-window-detected]]
+if.app-name-regex-substring = '^qemu-system-aarch64$'
+if.window-title-regex-substring = '^Android Emulator - '
+run = ['layout floating']
+
 [gaps]
 inner.horizontal = 8
 inner.vertical = 8
