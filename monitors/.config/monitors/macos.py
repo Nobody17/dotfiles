@@ -45,10 +45,12 @@ def displays():
         kind = field('Type')
         if 'built in' in kind:
             # Keep laptop text readable with a HiDPI logical resolution.
-            preferred = [m for m in modes if m['scaled']
-                         and (m['width'], m['height']) == (1470, 956)]
-            if preferred:
-                best = max(preferred, key=lambda m: (m['hz'], m['depth']))
+            scaled_modes = [mode for mode in modes if mode['scaled']]
+            if scaled_modes:
+                best = min(scaled_modes, key=lambda mode: (
+                    (mode['width'] - 1470) ** 2 + (mode['height'] - 956) ** 2,
+                    -mode['hz'], -mode['depth'],
+                ))
         inches = re.search(r'([\d.]+) inch', kind)
         result.append(dict(id=block.splitlines()[0], internal='built in' in kind,
                            inches=float(inches.group(1)) if inches else 0,
