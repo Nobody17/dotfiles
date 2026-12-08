@@ -43,7 +43,19 @@ class KarabinerRuleGeneratorTests(unittest.TestCase):
 
         descriptions = [rule["description"] for rule in profile["complex_modifications"]["rules"]]
         self.assertIn("Defy: Super+Shift+S opens the macOS screenshot menu", descriptions)
-        self.assertEqual(len(descriptions), 13)
+        self.assertEqual(len(descriptions), 14)
+
+    def test_emulator_at_shortcuts_take_priority_over_the_general_defy_rule(self):
+        emulator, defy = self.generator.rules[:2]
+        self.assertIn("AltGr", defy["description"])
+        mac_at, defy_at = emulator["manipulators"]
+        self.assertEqual(mac_at["from"]["key_code"], "l")
+        self.assertEqual(mac_at["from"]["modifiers"]["mandatory"], ["option"])
+        self.assertEqual(mac_at["conditions"], [self.generator.ANDROID_EMULATOR])
+        self.assertEqual(defy_at["from"]["key_code"], "q")
+        self.assertEqual(defy_at["from"]["modifiers"]["mandatory"], ["right_option"])
+        self.assertEqual(defy_at["conditions"], [self.generator.DEFY, self.generator.ANDROID_EMULATOR])
+        self.assertEqual(mac_at["to"], defy_at["to"])
 
     def test_install_preserves_existing_profile_fields(self):
         configuration_path = self.home / ".config/karabiner/karabiner.json"
@@ -69,7 +81,7 @@ class KarabinerRuleGeneratorTests(unittest.TestCase):
             profile["simple_modifications"],
             [{"from": {"key_code": "a"}, "to": [{"key_code": "b"}]}],
         )
-        self.assertEqual(len(profile["complex_modifications"]["rules"]), 13)
+        self.assertEqual(len(profile["complex_modifications"]["rules"]), 14)
 
 
 if __name__ == "__main__":

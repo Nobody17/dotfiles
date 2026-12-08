@@ -110,9 +110,29 @@ def combo(key, mods, to, cond=None):
     return m
 
 
+# The standalone emulator drops the German Mac Option chord. Address the
+# emulator shown in the focused window, including when several AVDs are open.
+ANDROID_EMULATOR = {"type": "frontmost_application_if",
+                    "file_paths": [r"/emulator/qemu/darwin-aarch64/qemu-system-aarch64$"]}
+EMULATOR_AT = [{"shell_command": (
+    "port=$(/opt/homebrew/bin/aerospace list-windows --focused "
+    "--format '%{app-name}|%{window-title}' | "
+    r"/usr/bin/sed -nE 's/^qemu-system-aarch64[|]Android Emulator - .+:([0-9]+)$/\1/p'); "
+    'test -n "$port" && "$HOME/Library/Android/sdk/platform-tools/adb" '
+    '-s "emulator-$port" shell input keyevent KEYCODE_AT'
+)}]
+
 # Order matters: Karabiner takes the FIRST matching manipulator. The AltGr layer must
 # precede KEYSWAP, which matches non_us_backslash under any modifier state.
 rules = [
+    {"description": "Android Emulator: type @ with German Mac or Defy keyboard",
+     "manipulators": [
+         {"type": "basic",
+          "from": {"key_code": "l", "modifiers": {"mandatory": ["option"], "optional": ["caps_lock"]}},
+          "to": EMULATOR_AT, "conditions": [ANDROID_EMULATOR]},
+         combo("q", ["right_option"], EMULATOR_AT, ANDROID_EMULATOR),
+     ]},
+
     {"description": "Defy German: AltGr symbol layer at Linux positions",
      "manipulators": [combo(k, ["right_option"], to) for k, _ch, to in ALTGR]},
 
