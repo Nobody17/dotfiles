@@ -140,8 +140,12 @@ und lies die Antwort:
 ```bash
 herdr agent send-keys reviewer enter
 herdr agent wait reviewer --timeout 60000
-herdr agent read reviewer --source recent-unwrapped --lines 250
+python3 ~/.claude/skills/orchestrate-tickets/scripts/last-reply.py --agent reviewer
 ```
+
+`last-reply.py` liest die Antwort aus dem Transkript, bei Codex auch die
+vollständige Ausgabe von `/review`, ohne die Vorrunden. Den Pane liest du nur
+für Dialoge und Fehler; agy liest du immer über den Pane.
 
 Bei einem Timeout prüfst du den Agentenzustand und wartest bei laufendem Review
 weiter. Meldet der Reviewer einen leeren Worktree, prüfe Ziel und Umfang erneut.
@@ -157,6 +161,7 @@ Für die Prüfung der Korrekturen sende einen Freitext-Prompt. Er enthält:
 - was du aus der Vorrunde geändert hast und mit welcher Begründung
 - die konkreten Zweifel als Fragen, nicht als Aufgabe
 - "Nenne nur konkrete Findings mit Datei und Zeile, keine Stilfragen"
+- "Melde nur P1 und P2; nenne P3 höchstens in einer Zeile."
 - den Satz aus [Vereinfachung](#vereinfachung)
 - "Ändere keine Dateien"
 - bei einer Form für schwere Befehle den Satz aus [Schwere Befehle](#schwere-befehle)
@@ -171,6 +176,10 @@ Prüfe jedes Finding anhand seines Fehlerfalls. Korrigiere belegte Fehler;
 widersprich falschen Findings im nächsten Prompt mit Begründung. Ordne
 Vereinfachungs-Findings nach [Vereinfachung](#vereinfachung) ein.
 
+Ein P3 aus Runde 2 oder später korrigierst du nur, wenn die Korrektur eine
+Zeile ist. Jedes andere P3 steht als offener Punkt im Bericht; es löst keine
+weitere Runde aus.
+
 Nach jeder Korrektur die eigenen Tests laufen lassen und für jede neu
 hinzugekommene Zusage die Gegenprobe wiederholen.
 
@@ -178,7 +187,7 @@ hinzugekommene Zusage die Gegenprobe wiederholen.
 
 Erfolgreich abgeschlossen ist das Review erst mit einer vollständig gelesenen
 Abschlussantwort zum aktuellen Ziel und Code-Stand, die ausdrücklich keine
-offenen Findings bestätigt. Nach einer weiteren Änderung ist eine neue Runde nötig.
+offenen Findings bestätigt; ab Runde 2 genügen keine offenen P1 und P2. Nach einer weiteren Änderung ist eine neue Runde nötig.
 Leere, abgeschnittene, blockierte oder unterbrochene Antworten sind unvollständig;
 kläre den Zustand nach `herdr`, bevor du das Ergebnis wertest.
 
