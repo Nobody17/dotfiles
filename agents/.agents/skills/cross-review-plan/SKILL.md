@@ -30,19 +30,21 @@ arbeite mit den vorhandenen Unterlagen, ohne fehlende Dokumenttypen anzulegen.
 
 ## Reviewer wählen
 
-Ermittle den absoluten Pfad des Ziel-Worktrees mit `git rev-parse --show-toplevel`
-im Projektverzeichnis. Die Art des Reviewers (Codex, auf Wunsch agy) und die
-Regeln für agy stehen im Abschnitt „Reviewer-Agent“ von
-`../cross-review-code/SKILL.md` neben diesem Skill. Lies ihn und den Abschnitt
-„Vereinfachung“ dort vor dem Start; beide gelten auch hier.
-Prüfe vorhandene bereite Agenten
-dieser Art mit `herdr agent list`. Lass einen Kandidaten sein Arbeitsverzeichnis und seine Ausgabe von
-`git rev-parse --show-toplevel` nennen. Verwende ihn nur, wenn der Worktree
-dem Ziel entspricht; sonst starte nach `herdr` einen Reviewer im Ziel-Worktree.
-Ist das Skill `herdr-pane-mute` installiert, schalte den neuen Pane vor dem
-Start des Reviewers so stumm, wie es das Skill beschreibt.
-Gib ihm einen eindeutigen Namen und behalte ihn über alle Runden. Die Beispiele
-verwenden `planner-review` (`herdr agent rename <pane-id> planner-review`).
+1. Ermittle den absoluten Pfad des Ziel-Worktrees mit
+   `git rev-parse --show-toplevel` im Projektverzeichnis.
+2. Lies in `../cross-review-code/SKILL.md` neben diesem Skill die Abschnitte
+   „Reviewer-Agent“ (Art des Reviewers: Codex, auf Wunsch agy; Regeln für agy)
+   und „Vereinfachung“. Beide gelten auch hier.
+3. Prüfe vorhandene bereite Agenten dieser Art mit `herdr agent list`. Lass
+   einen Kandidaten sein Arbeitsverzeichnis und seine Ausgabe von
+   `git rev-parse --show-toplevel` nennen.
+4. Entspricht sein Worktree dem Ziel, verwende ihn. Sonst starte nach `herdr`
+   einen Reviewer im Ziel-Worktree. Ist das Skill `herdr-pane-mute`
+   installiert, schalte den neuen Pane vor dem Start des Reviewers so stumm,
+   wie es das Skill beschreibt.
+5. Gib dem Reviewer einen eindeutigen Namen und behalte ihn über alle Runden.
+   Die Beispiele verwenden `planner-review`
+   (`herdr agent rename <pane-id> planner-review`).
 
 ## Review-Kontext übergeben
 
@@ -89,6 +91,18 @@ Prüfe zusätzlich in derselben Runde:
   Lies dafür auch die übergeordnete Spec und die verknüpften Tickets, soweit
   vorhanden.
 
+### Wenn ein Ticket mit einer Entscheidung endet
+
+Ein solches Ticket enthält Regeln statt Schritten. Prüfe vor dem Start des
+Reviews jede Regel auf die drei Grenzfälle. Fertig ist das, wenn die Quelle zu
+jeder Regel jeden Grenzfall beantwortet, den die Regel berührt. Gib die drei
+Fragen dem Reviewer danach als Prüffragen mit:
+
+- **Abbruch:** Was gilt, wenn der Vorgang mittendrin scheitert?
+- **Auslöser:** Nennt die Regel jeden Auslöser, den der Code kennt, auch das
+  Gegenstück (entfernen, zurückziehen, ändern)?
+- **Bestand:** Was wird aus den vorhandenen Aktionen und Daten?
+
 ## Prompt
 
 Sende den Review-Kontext als Freitext-Auftrag und ergänze die zum Umfang
@@ -103,8 +117,9 @@ Reihenfolge haltbar oder hängt Schritt N von etwas ab, das erst später kommt?
 Was lässt sich nicht testen? <Satz aus „Vereinfachung“>
 Nenne nur konkrete Einwände mit Datei
 und Zeile oder mit dem Schritt, den sie betreffen. Ändere keine Dateien und
-setze nichts um. Schließe mit den geprüften Quellenständen und den offenen Einwänden
-ab; bestätige ausdrücklich, wenn keine offen sind." --wait --timeout 60000
+setze nichts um. Dein Ergebnis ist die Textantwort. Schließe mit den
+geprüften Quellenständen und den offenen Einwänden ab; bestätige ausdrücklich,
+wenn keine offen sind." --wait --timeout 60000
 ```
 
 Bei einem Timeout prüfst du den Agentenzustand und wartest bei laufendem Review
@@ -146,10 +161,16 @@ ersetzt keine Quelle.
 
 ## Weitere Runden
 
+Kopiere jede Quelldatei, die du ändern wirst, vor der Änderung in dein
+Scratchpad (`<name>.runde-<n>`).
+
 Aktualisiere die betroffenen Quellen und den Review-Kontext, dann frage denselben
 Pane erneut zum gemeinsamen Umfang. Der Prompt nennt, was sich geändert hat und
 warum, welche Einwände du zurückgewiesen hast und welche Entscheidungen vom
-Nutzer kommen. Übergib erneut Ziel-Worktree und Quellenverweise. Ergänze: „Prüfe jede
+Nutzer kommen. Übergib erneut Ziel-Worktree und Quellenverweise, dazu je
+geänderter Datei den Pfad der Kopie. Ergänze: „Lies je geänderter Quelle
+`diff -u <kopie> <quelle>` und die ganze Datei dort, wo der Diff auf
+unveränderte Stellen verweist. Prüfe jede
 Korrektur und Zurückweisung. Melde fortbestehende Einwände erneut mit Beleg;
 bestätigte Lösungen sind erledigt. Nutzerentscheidungen sind Vorgaben; melde
 konkrete Widersprüche oder bislang unbeachtete Folgen dieser Vorgaben.“
