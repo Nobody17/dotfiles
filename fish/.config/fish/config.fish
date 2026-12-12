@@ -1,3 +1,7 @@
+# The following lines were added by Docker Desktop to add commands to your PATH.
+export PATH="$PATH:/Users/eric/.docker/bin"
+# End of Docker Desktop section.
+
 # Docker Desktop installs its commands in the current user's home directory.
 if test -d "$HOME/.docker/bin"
     fish_add_path -g --append "$HOME/.docker/bin"
