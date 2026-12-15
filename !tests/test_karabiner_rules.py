@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import tomllib
 import unittest
 
 
@@ -43,7 +44,33 @@ class KarabinerRuleGeneratorTests(unittest.TestCase):
 
         descriptions = [rule["description"] for rule in profile["complex_modifications"]["rules"]]
         self.assertIn("Defy: Super+Shift+S opens the macOS screenshot menu", descriptions)
-        self.assertEqual(len(descriptions), 14)
+        self.assertEqual(len(descriptions), 15)
+
+    def test_super_d_closes_only_in_the_native_front_app(self):
+        # With Notes in front, AeroSpace can still have Ghostty selected
+        # or no focused window at all. Never send it an implicit close.
+        repository = Path(__file__).resolve().parents[1]
+        configuration = repository / 'aerospace/.config/aerospace/aerospace.toml'
+        bindings = tomllib.loads(configuration.read_text())['mode']['main']['binding']
+        self.assertNotIn('ctrl-alt-d', bindings)
+
+        manipulators = [manipulator for rule in self.generator.rules
+                        for manipulator in rule['manipulators']]
+        for device, super_key in [(self.generator.DEFY, 'left_command'),
+                                  (self.generator.BUILTIN, 'fn')]:
+            with self.subTest(key=super_key):
+                modifier = next(item['to'][0] for item in manipulators
+                                if item['from'].get('key_code') == super_key
+                                and item.get('conditions') == [device])
+                held = {modifier['key_code'], *modifier['modifiers']}
+                close = next(item for item in manipulators
+                             if item['from'].get('key_code') == 'd'
+                             and set(item['from']['modifiers']['mandatory']) == held)
+                self.assertEqual(close['from']['modifiers']['optional'], ['caps_lock'])
+                self.assertNotIn('conditions', close)
+                self.assertEqual(close['to'], [
+                    {'key_code': 'w', 'modifiers': ['left_command'], 'repeat': False}
+                ])
 
     def test_emulator_at_shortcuts_take_priority_over_the_general_defy_rule(self):
         emulator, defy = self.generator.rules[:2]
@@ -81,7 +108,7 @@ class KarabinerRuleGeneratorTests(unittest.TestCase):
             profile["simple_modifications"],
             [{"from": {"key_code": "a"}, "to": [{"key_code": "b"}]}],
         )
-        self.assertEqual(len(profile["complex_modifications"]["rules"]), 14)
+        self.assertEqual(len(profile["complex_modifications"]["rules"]), 15)
 
 
 if __name__ == "__main__":

@@ -168,6 +168,16 @@ rules = [
           "to": [{"key_code": "left_control", "modifiers": ["left_option"]}],
           "conditions": [BUILTIN]}]},
 
+    # Both Super keys produce left Control + left Option. Let the front
+    # app handle Close, even if AeroSpace still has a covered window
+    # selected. Holding D must not close more windows.
+    {"description": "Super+D: close in the front app",
+     "manipulators": [
+         {"type": "basic",
+          "from": {"key_code": "d", "modifiers": {
+              "mandatory": ["left_control", "left_option"], "optional": ["caps_lock"]}},
+          "to": [{"key_code": "w", "modifiers": CMD, "repeat": False}]}]},
+
     # The Defy handles its own layout in the firmware, so this stays
     # limited to the built-in keyboard.
     {"description": "MacBook built-in keyboard: Caps Lock = Escape",

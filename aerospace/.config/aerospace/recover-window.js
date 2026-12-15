@@ -1,4 +1,4 @@
-// Super+O: choose an on-screen window using macOS accessibility, including
+// Super+O: cycle overlapping windows using CoreGraphics, including
 // dialogs AeroSpace excludes. Covered windows count as on-screen; minimized
 // windows and windows parked off-screen on other workspaces do not.
 // Run with --list to inspect candidates, or --raise <CGWindowID> to recover
@@ -6,15 +6,58 @@
 ObjC.import('Cocoa');
 ObjC.import('CoreGraphics');
 
-function run(args) {
-    const system = Application('System Events');
-    const app = Application.currentApplication();
-    app.includeStandardAdditions = true;
+function overlaps(first, second) {
+    return first.X < second.X + second.Width && second.X < first.X + first.Width &&
+        first.Y < second.Y + second.Height && second.Y < first.Y + first.Height;
+}
+
+function focusedWindow(candidates) {
+    const active = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+    return active && candidates.find(candidate => candidate.processId === active.processIdentifier);
+}
+
+function aerospace(command) {
+    const shell = Application.currentApplication();
+    shell.includeStandardAdditions = true;
+    return shell.doShellScript('PATH=/opt/homebrew/bin:/usr/local/bin:$PATH aerospace ' + command);
+}
+
+function selectableWindows(candidates, managed) {
+    // macOS activation reaches the front window of each process. Keep
+    // additional windows only if AeroSpace can focus them by ID.
+    const processes = new Set();
+    return candidates.filter(candidate => {
+        if (!processes.has(candidate.processId)) {
+            processes.add(candidate.processId);
+            return true;
+        }
+        return managed.has(candidate.id);
+    });
+}
+
+function nextWindow(candidates, focused) {
+    // The focused display can change before macOS activates an app there.
+    // AeroSpace's AppKit index is one-based, unlike the NSScreen array.
+    const display = Number(aerospace(
+        "list-monitors --focused --format '%{monitor-appkit-nsscreen-screens-id}'"));
+    const local = candidates.filter(candidate => candidate.display === display);
+    if (!focused || focused.display !== display) return local[0];
+    // CoreGraphics lists windows front to back. Raising the last match
+    // rotates the stack. Raising the second would toggle just the top two.
+    for (let index = local.length - 1; index >= 0; index--) {
+        const candidate = local[index];
+        if (candidate.id !== focused.id && overlaps(candidate.bounds, focused.bounds)) {
+            return candidate;
+        }
+    }
+}
+
+function screenWindows() {
     const screens = $.NSScreen.screens;
     const desktopTop = screens.objectAtIndex(0).frame.size.height;
     const displays = [];
-    for (let i = 0; i < screens.count; i++) {
-        const frame = screens.objectAtIndex(i).frame;
+    for (let index = 0; index < screens.count; index++) {
+        const frame = screens.objectAtIndex(index).frame;
         displays.push({x: frame.origin.x,
             y: desktopTop - frame.origin.y - frame.size.height,
             width: frame.size.width, height: frame.size.height});
@@ -23,77 +66,74 @@ function run(args) {
     const windows = ObjC.deepUnwrap(ObjC.castRefToObject(
         $.CGWindowListCopyWindowInfo(17, 0))); // on-screen, excluding desktop
     const candidates = [];
-    const processes = {};
     for (const info of windows) {
         if (info.kCGWindowLayer !== 0) continue;
         if (info.kCGWindowOwnerName === 'osascript') continue;
         const bounds = info.kCGWindowBounds;
-        const cx = bounds.X + bounds.Width / 2;
-        const cy = bounds.Y + bounds.Height / 2;
-        if (!displays.some(d => cx >= d.x && cx < d.x + d.width &&
-            cy >= d.y && cy < d.y + d.height)) continue;
-        const pid = info.kCGWindowOwnerPID;
-        // Border overlays also have CG windows, but no corresponding AX window.
-        try {
-            if (!processes[pid]) {
-                const process = system.processes.whose({unixId: pid})()[0];
-                if (!process) continue;
-                processes[pid] = {process: process, name: process.name(),
-                    windows: process.windows()};
-            }
-            const entry = processes[pid];
-            for (const window of entry.windows) {
-                const pos = window.position();
-                const size = window.size();
-                if (Math.abs(pos[0] - bounds.X) > 2 ||
-                    Math.abs(pos[1] - bounds.Y) > 2 ||
-                    Math.abs(size[0] - bounds.Width) > 2 ||
-                    Math.abs(size[1] - bounds.Height) > 2) continue;
-                const title = window.name() || 'Untitled window';
-                candidates.push({id: info.kCGWindowNumber, window: window,
-                    process: entry.process,
-                    label: entry.name + ' — ' + title + ' [' + info.kCGWindowNumber + ']'});
-                break;
-            }
-        } catch (_) {
-            // An app can exit, or a transient window can disappear, during enumeration.
-        }
+        const centerX = bounds.X + bounds.Width / 2;
+        const centerY = bounds.Y + bounds.Height / 2;
+        const displayIndex = displays.findIndex(display =>
+            centerX >= display.x && centerX < display.x + display.width &&
+            centerY >= display.y && centerY < display.y + display.height);
+        if (displayIndex < 0) continue;
+        const processId = info.kCGWindowOwnerPID;
+        const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(processId);
+        // Only regular apps. Border overlays can also use layer zero.
+        if (Number(app.activationPolicy) !== 0) continue;
+        candidates.push({id: info.kCGWindowNumber, processId, app, bounds,
+            display: displayIndex + 1});
     }
 
+    return candidates;
+}
+
+function raiseWindow(target, managed, original) {
+    // An unmanaged app (e.g. App Store) can cover a window AeroSpace
+    // still considers focused. Activate the exact process through macOS.
+    // This also works without System Events assistive access.
+    if (!target.app.activateWithOptions(2)) return;
+    if (managed.has(target.id)) {
+        // App activation alone can leave AeroSpace focused on the old window.
+        aerospace('focus --window-id ' + target.id);
+    }
+
+    // Let activation finish before moving the pointer. Otherwise focus-
+    // follows-mouse can select the window that still covers the target.
+    delay(0.15);
+    const updated = screenWindows();
+    const current = focusedWindow(updated);
+    if (!current) return;
+    if (current.id !== target.id) {
+        // Retry once if the original window regained focus. Leave a newer
+        // selection alone and recheck that the target is still on screen.
+        if (!original || current.id !== original.id) return;
+        const retry = updated.find(candidate => candidate.id === target.id);
+        if (retry) raiseWindow(retry, managed);
+        return;
+    }
+
+    const bounds = current.bounds;
+    $.CGWarpMouseCursorPosition($.CGPointMake(
+        bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2));
+}
+
+function run(args) {
+    const identifiers = aerospace("list-windows --workspace visible --format '%{window-id}'");
+    const managed = new Set(identifiers.split(/\s+/).map(Number));
+    const candidates = selectableWindows(screenWindows(), managed);
     if (args[0] === '--list') {
-        return candidates.map(c => c.label).join('\n');
+        return candidates.map(candidate => ObjC.unwrap(candidate.app.localizedName) +
+            ' [' + candidate.id + ']'
+        ).join('\n');
     }
-    let target;
-    if (args[0] === '--raise') {
-        target = candidates.find(c => String(c.id) === args[1]);
-        if (!target) throw new Error('Window is no longer available on the current screens.');
-    } else {
-        if (!candidates.length) {
-            app.displayAlert('No windows available to recover', {
-                message: 'If windows are visible, check Accessibility permission for AeroSpace in System Settings.'});
-            return;
-        }
-        app.activate();
-        const selected = app.chooseFromList(candidates.map(c => c.label), {
-            withTitle: 'Recover a window',
-            withPrompt: 'Bring a covered window or dialog to the front:',
-            okButtonName: 'Bring Forward', multipleSelectionsAllowed: false,
-            emptySelectionAllowed: false});
-        if (selected === false) return;
-        target = candidates.find(c => c.label === selected[0]);
+    const original = focusedWindow(candidates);
+    const target = args[0] === '--raise'
+        ? candidates.find(candidate => String(candidate.id) === args[1])
+        : nextWindow(candidates, original);
+    if (!target && args[0] === '--raise') {
+        throw new Error('Window is no longer available on the current screens.');
     }
+    if (!target) return;
 
-    try {
-        target.process.frontmost = true;
-        target.window.actions.byName('AXRaise').perform();
-        delay(0.15);
-        const pos = target.window.position();
-        const size = target.window.size();
-        // AX positions already use CoreGraphics coordinates, including on
-        // secondary monitors. Warp without sending a mouse click.
-        $.CGWarpMouseCursorPosition($.CGPointMake(
-            pos[0] + size[0] / 2, pos[1] + size[1] / 2));
-    } catch (error) {
-        throw new Error('Could not recover the selected window: ' + error.message);
-    }
+    raiseWindow(target, managed, original);
 }

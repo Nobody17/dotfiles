@@ -100,8 +100,8 @@ outer.right = 8
 # Terminal (Super+A on Hyprland)
 ctrl-alt-a = 'exec-and-forget open -na Ghostty'
 
-# Close the focused window (Super+D on Hyprland)
-ctrl-alt-d = ['close --quit-if-last-window', 'exec-and-forget ~/.config/aerospace/move-mouse-to-focused-window.sh']
+# Karabiner sends Super+D to the front app as Cmd+W. After Super+O,
+# AeroSpace can still have a covered window selected. Never close it here.
 
 # Fullscreen (Super+F on Hyprland)
 ctrl-alt-f = 'fullscreen'
@@ -112,7 +112,7 @@ ctrl-alt-e = 'exec-and-forget open -a Finder ~'
 # Browser (Super+G on Hyprland; Safari is the only installed browser)
 ctrl-alt-g = 'exec-and-forget open -a Safari'
 
-# Recover covered windows, including popups that AeroSpace does not manage.
+# Cycle overlapping windows, including dialogs that AeroSpace does not manage.
 ctrl-alt-o = 'exec-and-forget /usr/bin/osascript -l JavaScript ~/.config/aerospace/recover-window.js'
 
 # Search: wait for Super's modifiers to be released before sending Cmd+Space.
