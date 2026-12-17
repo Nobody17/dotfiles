@@ -22,7 +22,10 @@ class OverlapTests(unittest.TestCase):
         # second and third windows belong to the same app and share a frame.
         simulation = r"""
         const assert = require('node:assert/strict');
-        const ObjC = {import() {}, deepUnwrap: value => value, castRefToObject: value => value};
+        const ObjC = {
+            import() {}, unwrap: value => value, deepUnwrap: value => value,
+            castRefToObject: value => value
+        };
         let order = [1, 2, 3, 4];
         let active = 1;
         let managedFocus;
@@ -47,7 +50,8 @@ class OverlapTests(unittest.TestCase):
             NSRunningApplication: {
                 runningApplicationWithProcessIdentifier(processId) {
                     return {
-                        activationPolicy: processId === 5 ? '1' : '0',
+                        activationPolicy: [5, 8].includes(processId) ? '1' : '0',
+                        bundleIdentifier: processId === 8 ? 'com.nextcloud.desktopclient' : null,
                         activateWithOptions() {
                             active = processId;
                             raising = true;
@@ -129,6 +133,16 @@ class OverlapTests(unittest.TestCase):
         run([]);
         assert.equal(active, 2);
         assert.equal(pointer, null);
+
+        // The Nextcloud updater and the border overlay both belong to
+        // accessory apps. Only the updater should enter the cycle.
+        focusedDisplay = 1;
+        order = [2, 8, 5];
+        run([]);
+        assert.equal(active, 8);
+        assert.deepEqual(pointer, [250, 250]);
+        run([]);
+        assert.equal(active, 2);
         """
         subprocess.run(['node'], input=simulation + '\n' + SCRIPT.read_text(),
                        text=True, check=True, timeout=5)

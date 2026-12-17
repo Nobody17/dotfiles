@@ -78,8 +78,12 @@ function screenWindows() {
         if (displayIndex < 0) continue;
         const processId = info.kCGWindowOwnerPID;
         const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(processId);
-        // Only regular apps. Border overlays can also use layer zero.
-        if (Number(app.activationPolicy) !== 0) continue;
+        // Nextcloud shows its update dialog as a menu bar app. Keep other
+        // accessory apps out of the cycle, including layer-zero borders.
+        const policy = Number(app.activationPolicy);
+        const nextcloud = policy === 1 &&
+            ObjC.unwrap(app.bundleIdentifier) === 'com.nextcloud.desktopclient';
+        if (policy !== 0 && !nextcloud) continue;
         candidates.push({id: info.kCGWindowNumber, processId, app, bounds,
             display: displayIndex + 1});
     }
