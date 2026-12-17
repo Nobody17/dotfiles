@@ -114,6 +114,9 @@ if test (uname) = Darwin
     echo "==> monitor-layout.py"
     python3 monitor-layout.py; or exit 1
 
+    echo "==> AeroSpace Homebrew update hook"
+    python3 ~/.config/aerospace/restart-after-update.py --install; or exit 1
+
     if command -q brew; and command -q borders
         echo "==> borders service"
         brew services start borders; or exit 1
