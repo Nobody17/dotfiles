@@ -1,0 +1,1165 @@
+diff --git a/src/client/shell.rs b/src/client/shell.rs
+index 2d180443b43390cbdcd75a696159453282fa4938..b99bb2a505c9097a51981798434c4c810ebf645d 100644
+--- a/src/client/shell.rs
++++ b/src/client/shell.rs
+@@ -21,6 +21,7 @@ mod global_menu;
+ mod graphics;
+ mod input;
+ mod input_source;
++mod jump_numbers;
+ mod link_hover;
+ mod mobile;
+ mod mouse;
+diff --git a/src/client/shell/agent_sidebar.rs b/src/client/shell/agent_sidebar.rs
+index e43ab8ccbd0c922154b745a595b0ad7b641907bc..c390caf30af575b4213172992d7e80ed7bf09aad 100644
+--- a/src/client/shell/agent_sidebar.rs
++++ b/src/client/shell/agent_sidebar.rs
+@@ -55,6 +55,8 @@ pub(super) fn render_agent_panel(
+     snapshot: &ClientShellSnapshot,
+     config: &ClientShellConfig,
+     agent_scroll: &mut usize,
++    numbered: bool,
++    selected: Option<&aggregate_navigation::AggregateAgentTarget>,
+     hits: &mut ShellHitMap,
+ ) {
+     if !render_agent_panel_header(
+@@ -78,11 +80,12 @@ pub(super) fn render_agent_panel(
+             .map(|_| " no matching agents"),
+         config,
+         agent_scroll,
++        selected.and_then(|target| rows.iter().position(|row| row.pane_id == target.pane_id)),
+         hits,
+         |row| row.rows.len(),
+         |buffer, rect, row, hits| {
+             hits.agents.push((rect, row.pane_id.clone()));
+-            render_agent_row(buffer, rect, row, config);
++            render_agent_row(buffer, rect, row, config, numbered);
+         },
+     );
+ }
+@@ -158,6 +161,7 @@ pub(super) fn render_agent_list<T>(
+     empty_message: Option<&str>,
+     config: &ClientShellConfig,
+     agent_scroll: &mut usize,
++    selected_index: Option<usize>,
+     hits: &mut ShellHitMap,
+     row_lines: impl Fn(&T) -> usize,
+     mut render_row: impl FnMut(&mut Buffer, Rect, &T, &mut ShellHitMap),
+@@ -201,6 +205,15 @@ pub(super) fn render_agent_list<T>(
+             }
+         })
+         .collect::<Vec<_>>();
++    if let Some(target) = selected_index {
++        *agent_scroll = super::scroll::list_scroll_start_to_reveal(
++            &row_heights,
++            &gaps,
++            body.height,
++            *agent_scroll,
++            target,
++        );
++    }
+     let metrics =
+         super::scroll::list_scroll_metrics(&row_heights, &gaps, body.height, *agent_scroll);
+     hits.agent_max_scroll = metrics.max_offset_from_bottom;
+@@ -323,6 +336,7 @@ pub(super) fn render_agent_row(
+     rect: Rect,
+     row: &AgentRow,
+     config: &ClientShellConfig,
++    numbered: bool,
+ ) {
+     let palette = &config.palette;
+     let row_style = if row.focused {
+@@ -355,6 +369,11 @@ pub(super) fn render_agent_row(
+     };
+     for (index, tokens) in rows.iter().take(rect.height as usize).enumerate() {
+         let indent = if index == 0 { 1 } else { 3 };
++        let margin = if numbered && index == 0 {
++            jump_numbers::GUTTER
++        } else {
++            0
++        };
+         let mut spans = vec![ratatui::text::Span::raw(" ".repeat(indent))];
+         spans.extend(crate::ui::resolved_token_spans(
+             tokens,
+@@ -364,7 +383,7 @@ pub(super) fn render_agent_row(
+             secondary,
+             secondary,
+             palette,
+-            rect.width.saturating_sub(indent as u16) as usize,
++            rect.width.saturating_sub(margin + indent as u16) as usize,
+         ));
+         Paragraph::new(Line::from(spans)).style(row_style).render(
+             Rect::new(rect.x, rect.y + index as u16, rect.width, 1),
+diff --git a/src/client/shell/aggregate_navigation.rs b/src/client/shell/aggregate_navigation.rs
+index 67753e8ef969a58cd707113bbda689e37620795f..83e8aae80be738c63a674e4c875c17b51eb672e0 100644
+--- a/src/client/shell/aggregate_navigation.rs
++++ b/src/client/shell/aggregate_navigation.rs
+@@ -48,6 +48,7 @@ pub(super) struct AggregateAgentRow<'a> {
+     pub(super) recency: u64,
+ }
+
++#[derive(PartialEq, Eq)]
+ pub(super) struct AggregateAgentTarget {
+     pub(super) endpoint_id: ClientEndpointId,
+     pub(super) pane_id: String,
+diff --git a/src/client/shell/composition.rs b/src/client/shell/composition.rs
+index b7ab4a96792a077f78c0059fae974abc5a4d76d0..61e7db5395b4a02a28ae7c1f0cb1f03bb6fd91f2 100644
+--- a/src/client/shell/composition.rs
++++ b/src/client/shell/composition.rs
+@@ -55,6 +55,8 @@ impl ClientShellState {
+                     == Some(ClientEndpointStatus::Online)
+         });
+         let mut render_state = render::ShellRenderState {
++            jump_mode: ClientShellMode::Terminal,
++            selected_agent: None,
+             machine_diagnostics: &self.machine_diagnostics,
+             endpoints: &self.endpoints,
+             active_endpoint_id: &self.active_endpoint_id,
+@@ -211,6 +213,15 @@ impl ClientShellState {
+             snapshot,
+             &self.config,
+             render::ShellRenderState {
++                selected_agent: self
++                    .selected_agent
++                    .as_ref()
++                    .filter(|_| self.mode == ClientShellMode::JumpAgent && self.overlay.is_none()),
++                jump_mode: if self.overlay.is_none() {
++                    self.mode
++                } else {
++                    ClientShellMode::Terminal
++                },
+                 machine_diagnostics: &self.machine_diagnostics,
+                 endpoints: &self.endpoints,
+                 active_endpoint_id: &self.active_endpoint_id,
+@@ -235,6 +246,12 @@ impl ClientShellState {
+                 workspace_drop_indicator_row,
+             },
+         );
++        if self.overlay.is_none() {
++            self.render_jump_numbers(&mut buffer, snapshot);
++        }
++        if !self.config.mouse_capture {
++            render::clear_mouse_hits(&mut self.hits);
++        }
+         self.hits.panes = surface
+             .panes
+             .iter()
+@@ -308,6 +325,7 @@ impl ClientShellState {
+             self.hits.pane_splits.clear();
+         }
+         let mode_bar_area = if layout.mobile_header.is_empty()
++            && self.mode != ClientShellMode::JumpTab
+             && self.config.tab_bar_position == TabBarPositionConfig::Bottom
+             && !layout.tab_bar.is_empty()
+         {
+diff --git a/src/client/shell/endpoint_agents.rs b/src/client/shell/endpoint_agents.rs
+index b56b41fa1446c40f47dc01573d27cbd22ecf6999..5cb3e370b708bccaeaad11982fb95632699ffecb 100644
+--- a/src/client/shell/endpoint_agents.rs
++++ b/src/client/shell/endpoint_agents.rs
+@@ -50,6 +50,8 @@ pub(super) fn render_expanded(
+     active_endpoint_id: &ClientEndpointId,
+     config: &ClientShellConfig,
+     agent_scroll: &mut usize,
++    numbered: bool,
++    selected: Option<&aggregate_navigation::AggregateAgentTarget>,
+     hits: &mut ShellHitMap,
+ ) {
+     if !super::agent_sidebar::render_agent_panel_header(
+@@ -69,10 +71,23 @@ pub(super) fn render_expanded(
+         agent_view_label.map(|_| " no matching agents"),
+         config,
+         agent_scroll,
++        selected.and_then(|target| {
++            rows.iter().position(|row| {
++                !row.stale
++                    && row.endpoint_id == target.endpoint_id
++                    && row.agent.pane_id == target.pane_id
++            })
++        }),
+         hits,
+         |row| row.agent.rows.len(),
+         |buffer, rect, row, hits| {
+-            super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
++            super::agent_sidebar::render_agent_row(
++                buffer,
++                rect,
++                &row.agent,
++                config,
++                numbered && !row.stale,
++            );
+             if row.stale {
+                 buffer.set_style(
+                     rect,
+diff --git a/src/client/shell/endpoint_sidebar.rs b/src/client/shell/endpoint_sidebar.rs
+index 96982487c8d6b0a69d2a9509d3bad3e85927102c..f86da95e0428797b048e966929e7ae47737d272f 100644
+--- a/src/client/shell/endpoint_sidebar.rs
++++ b/src/client/shell/endpoint_sidebar.rs
+@@ -478,6 +478,7 @@ pub(super) fn render_expanded(
+                     endpoint_active && workspace.focused,
+                     selected,
+                     state.selected_workspace_id.is_some(),
++                    endpoint_active && state.jump_mode == ClientShellMode::Navigate,
+                     false,
+                     palette,
+                 );
+@@ -561,6 +562,8 @@ pub(super) fn render_expanded(
+         state.active_endpoint_id,
+         config,
+         state.agent_scroll,
++        state.jump_mode == ClientShellMode::JumpAgent,
++        state.selected_agent,
+         hits,
+     );
+     hits.sidebar_toggle = Rect::new(
+diff --git a/src/client/shell/input.rs b/src/client/shell/input.rs
+index ee92d590993d2078c258562a352d15911f3fa5a4..97f2e1de0fa0e6251ca8a653dec20bd434ae4520 100644
+--- a/src/client/shell/input.rs
++++ b/src/client/shell/input.rs
+@@ -5,6 +5,29 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+
+ const LOCAL_INPUT_SOURCE: u8 = 0;
+
++fn jump_digit(key: &crate::input::TerminalKey) -> Option<usize> {
++    let KeyCode::Char(character) = key.code else {
++        return None;
++    };
++    if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
++        return None;
++    }
++    // Ghostty reports the unshifted key with the Shift flag. Older terminals
++    // may send only the resulting character on the German number row.
++    const DIGITS: &str = "1234567890";
++    if let Some(index) = DIGITS.find(character) {
++        return Some(if key.modifiers.contains(KeyModifiers::SHIFT) {
++            index + DIGITS.len()
++        } else {
++            index
++        });
++    }
++    "!\"§$%&/()="
++        .chars()
++        .position(|symbol| symbol == character)
++        .map(|index| DIGITS.len() + index)
++}
++
+ fn is_retained_selection_copy_key(key: &crate::input::TerminalKey) -> bool {
+     matches!(key.code, KeyCode::Char('c' | 'C'))
+         && matches!(key.modifiers, KeyModifiers::CONTROL | KeyModifiers::SUPER)
+@@ -94,7 +117,10 @@ impl ClientShellState {
+     pub(crate) fn host_keyboard_report_all_requested(&self) -> bool {
+         matches!(
+             self.mode,
+-            ClientShellMode::Prefix | ClientShellMode::Navigate
++            ClientShellMode::Prefix
++                | ClientShellMode::Navigate
++                | ClientShellMode::JumpAgent
++                | ClientShellMode::JumpTab
+         )
+     }
+
+@@ -703,13 +729,51 @@ impl ClientShellState {
+                 }
+                 if let Some(binding) =
+                     crate::input::resolve_prefix_binding(&self.config.keybinds.keybinds, key)
++                        .or_else(|| {
++                            // Extend the default Ctrl+B digit shortcut without
++                            // replacing any explicitly configured prefix binding.
++                            jump_digit(key).filter(|&index| index >= 9).map(|index| {
++                                crate::input::KeybindMatch::Action(
++                                    crate::input::KeybindAction::SwitchTab(index),
++                                )
++                            })
++                        })
+                 {
+                     self.mode = return_mode;
+                     outcome.repaint = true;
+                     self.record_binding(binding, outcome);
+                     return None;
+                 }
+-                self.mode = return_mode;
++                // Explicit prefix bindings (including Shift+T) take precedence.
++                self.mode = match (key.code, key.modifiers.is_empty()) {
++                    (KeyCode::Char('a'), true) => {
++                        self.select_initial_agent();
++                        ClientShellMode::JumpAgent
++                    }
++                    (KeyCode::Char('t'), true) => ClientShellMode::JumpTab,
++                    _ => return_mode,
++                };
++                outcome.repaint = true;
++                None
++            }
++            ClientShellMode::JumpAgent => {
++                self.route_agent_jump(key, outcome);
++                None
++            }
++            ClientShellMode::JumpTab => {
++                use crate::input::{KeybindAction, KeybindMatch};
++                let binding = jump_digit(key)
++                    .map(|index| KeybindMatch::Action(KeybindAction::SwitchTab(index)));
++                if binding
++                    .as_ref()
++                    .is_some_and(|target| !self.indexed_navigation_target_exists(target))
++                {
++                    return None;
++                }
++                self.mode = self.copy_or_terminal_mode();
++                if let Some(binding) = binding {
++                    self.record_binding(binding, outcome);
++                }
+                 outcome.repaint = true;
+                 None
+             }
+@@ -748,6 +812,55 @@ impl ClientShellState {
+         }
+     }
+
++    fn route_agent_jump(
++        &mut self,
++        key: &crate::input::TerminalKey,
++        outcome: &mut ClientShellInput,
++    ) {
++        use crate::input::{KeybindAction, KeybindMatch};
++
++        outcome.repaint = true;
++        if key.code == KeyCode::Esc
++            || is_ctrl_bracket_key(key)
++            || self.config.keybinds.matches_prefix(key)
++        {
++            self.selected_agent = None;
++            self.mode = self.copy_or_terminal_mode();
++            return;
++        }
++        let targets = self.agent_jump_targets();
++        let current = targets
++            .iter()
++            .position(|target| Some(target) == self.selected_agent.as_ref());
++        let navigate = &self.config.keybinds.keybinds.navigate;
++        let down = navigate.workspace_down.matches_direct_key(key);
++        if down || navigate.workspace_up.matches_direct_key(key) {
++            let count = targets.len();
++            if count > 0 {
++                let next = if down {
++                    current.map_or(0, |index| (index + 1) % count)
++                } else {
++                    current.map_or(count - 1, |index| (index + count - 1) % count)
++                };
++                self.selected_agent = targets.into_iter().nth(next);
++            }
++            return;
++        }
++        let confirm = key.code == KeyCode::Enter && key.modifiers.is_empty();
++        let index = if confirm { current } else { jump_digit(key) };
++        if !confirm && index.is_none_or(|index| index >= targets.len()) {
++            return;
++        }
++        self.selected_agent = None;
++        self.mode = self.copy_or_terminal_mode();
++        if let Some(index) = index {
++            self.record_binding(
++                KeybindMatch::Action(KeybindAction::FocusAgent(index)),
++                outcome,
++            );
++        }
++    }
++
+     fn route_navigate_key(
+         &mut self,
+         key: &crate::input::TerminalKey,
+@@ -808,12 +921,7 @@ impl ClientShellState {
+             return;
+         }
+
+-        if let Some(index) = ('1'..='9').position(|digit| {
+-            crate::config::terminal_key_matches_combo(
+-                key,
+-                (KeyCode::Char(digit), KeyModifiers::empty()),
+-            )
+-        }) {
++        if let Some(index) = jump_digit(key) {
+             let valid = self.snapshot.as_deref().is_some_and(|snapshot| {
+                 self.navigation_workspace_entries(snapshot)
+                     .get(index)
+diff --git a/src/client/shell/input_source.rs b/src/client/shell/input_source.rs
+index 7997c72f90faa7a194062d0f45498eb35d90f204..3c98595ff44177c307660c56db7da58e1d6981b3 100644
+--- a/src/client/shell/input_source.rs
++++ b/src/client/shell/input_source.rs
+@@ -16,6 +16,8 @@ impl ClientShellState {
+         matches!(
+             self.mode,
+             ClientShellMode::Prefix
++                | ClientShellMode::JumpAgent
++                | ClientShellMode::JumpTab
+                 | ClientShellMode::Navigate
+                 | ClientShellMode::Resize
+                 | ClientShellMode::Copy
+diff --git a/src/client/shell/jump_numbers.rs b/src/client/shell/jump_numbers.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c39c3093babd78fc64edfdae5351634e55668b9
+--- /dev/null
++++ b/src/client/shell/jump_numbers.rs
+@@ -0,0 +1,139 @@
++use super::*;
++
++pub(super) const LIMIT: usize = 20;
++// Two spaces, up to two digits, then room for a group toggle.
++pub(super) const GUTTER: u16 = 5;
++
++impl ClientShellState {
++    // Keep the selected pane across changes in agent order. Resolve its
++    // current index only when moving or confirming the selection.
++    pub(super) fn agent_jump_targets(&self) -> Vec<aggregate_navigation::AggregateAgentTarget> {
++        if self.multi_endpoint_active() {
++            return aggregate_navigation::online_agent_targets(
++                &self.endpoints,
++                &self.active_endpoint_id,
++                self.config.agent_panel_sort,
++            );
++        }
++        let Some(snapshot) = self.snapshot.as_deref() else {
++            return Vec::new();
++        };
++        agent_sidebar::ordered_agent_pane_ids(snapshot, self.config.agent_panel_sort)
++            .into_iter()
++            .map(|pane_id| aggregate_navigation::AggregateAgentTarget {
++                endpoint_id: self.active_endpoint_id.clone(),
++                pane_id,
++            })
++            .collect()
++    }
++
++    pub(super) fn select_initial_agent(&mut self) {
++        let targets = self.agent_jump_targets();
++        let focused = self.focused_pane_id();
++        let index = targets
++            .iter()
++            .position(|target| {
++                target.endpoint_id == self.active_endpoint_id
++                    && Some(&target.pane_id) == focused.as_ref()
++            })
++            .unwrap_or(0);
++        self.selected_agent = targets.into_iter().nth(index);
++    }
++
++    // Match the same ordered IDs as the focus actions. Visible rectangles may
++    // start in the middle of the list after scrolling.
++    pub(super) fn render_jump_numbers(&self, buffer: &mut Buffer, snapshot: &ClientShellSnapshot) {
++        let palette = &self.config.palette;
++        // Keep the selection background intact, including in terminal themes.
++        let style = Style::default()
++            .fg(palette.yellow)
++            .add_modifier(Modifier::BOLD);
++        let mark = |buffer: &mut Buffer, rect: Rect, index: usize| {
++            if rect.is_empty() {
++                return;
++            }
++            let compact = self.sidebar_collapsed && self.mode != ClientShellMode::JumpTab;
++            let label = (index + 1).to_string();
++            let padding = u16::from(!compact);
++            let required = label.len() as u16 + padding;
++            if rect.width < required {
++                return;
++            }
++            let x = rect.right() - required;
++            if compact {
++                // Compact rows have only three cells. Keep the status icon.
++                if rect.width == 3
++                    && (self.mode == ClientShellMode::Navigate || !self.multi_endpoint_active())
++                {
++                    buffer[(rect.x, rect.y)] = buffer[(rect.right() - 1, rect.y)].clone();
++                    buffer[(rect.x + 1, rect.y)].set_symbol(" ");
++                }
++            }
++            let style = if buffer[(x, rect.y)].bg == palette.accent {
++                style.fg(panel_contrast_fg(palette))
++            } else {
++                style
++            };
++            buffer.set_string(x, rect.y, label, style);
++        };
++        match self.mode {
++            ClientShellMode::Navigate => {
++                let entries = self.navigation_workspace_entries(snapshot);
++                for hit in &self.hits.workspaces {
++                    if hit.endpoint_id != self.active_endpoint_id {
++                        continue;
++                    }
++                    if let Some(index) = entries.iter().take(LIMIT).position(|entry| {
++                        snapshot.workspaces[entry.index].workspace_id == hit.workspace_id
++                    }) {
++                        mark(buffer, hit.rect, index);
++                    }
++                }
++            }
++            ClientShellMode::JumpAgent => {
++                let targets = self.agent_jump_targets();
++                let local = self
++                    .hits
++                    .agents
++                    .iter()
++                    .map(|(rect, pane)| (rect, &self.active_endpoint_id, pane));
++                let combined = self
++                    .hits
++                    .endpoint_agents
++                    .iter()
++                    .map(|(rect, endpoint, pane)| (rect, endpoint, pane));
++                for (rect, endpoint, pane) in local.chain(combined) {
++                    if self.selected_agent.as_ref().is_some_and(|target| {
++                        target.endpoint_id == *endpoint && target.pane_id == *pane
++                    }) {
++                        let background = sidebar::workspace_selection_background(palette);
++                        buffer.set_style(
++                            *rect,
++                            Style::default().bg(background).add_modifier(Modifier::BOLD),
++                        );
++                        if !self.sidebar_collapsed && !rect.is_empty() {
++                            buffer.set_string(rect.x, rect.y, "›", style);
++                        }
++                    }
++                    if let Some(index) = targets.iter().take(LIMIT).position(|target| {
++                        target.endpoint_id == *endpoint && target.pane_id == *pane
++                    }) {
++                        mark(buffer, *rect, index);
++                    }
++                }
++            }
++            ClientShellMode::JumpTab => {
++                let tabs = snapshot.tabs.iter().filter(|tab| {
++                    Some(&tab.workspace_id) == snapshot.focused_workspace_id.as_ref()
++                });
++                for (index, tab) in tabs.take(LIMIT).enumerate() {
++                    if let Some((rect, _)) = self.hits.tabs.iter().find(|(_, id)| id == &tab.tab_id)
++                    {
++                        mark(buffer, *rect, index);
++                    }
++                }
++            }
++            _ => {}
++        }
++    }
++}
+diff --git a/src/client/shell/render.rs b/src/client/shell/render.rs
+index 248216c1e5c6fe115ff29cd27513dda46fa8c272..6ee6f9aceab58369b33e4ee658604271f0bdfaac 100644
+--- a/src/client/shell/render.rs
++++ b/src/client/shell/render.rs
+@@ -87,6 +87,11 @@ pub(super) fn render_mode_bar(
+                 segments.extend([
+                     (" PREFIX ".to_owned(), mode_style),
+                     (" ".to_owned(), base),
++                    ("a".to_owned(), key),
++                    (" agent  ".to_owned(), base),
++                    ("t".to_owned(), key),
++                    (" tab ".to_owned(), base),
++                    (" ".to_owned(), base),
+                     ("esc".to_owned(), key),
+                     (" cancel  ".to_owned(), base),
+                     (prefix, key),
+@@ -97,16 +102,31 @@ pub(super) fn render_mode_bar(
+                     (" keybinds".to_owned(), base),
+                 ]);
+             }
+-            ClientShellMode::Navigate => {
++            ClientShellMode::JumpTab => {
+                 segments.extend([
+-                    (" NAVIGATE ".to_owned(), mode_style),
+-                    (" esc back  ".to_owned(), base),
+-                    ("↑/↓".to_owned(), key),
+-                    (" workspace  ".to_owned(), base),
+-                    ("tab".to_owned(), key),
+-                    (" pane  ".to_owned(), base),
+-                    (prefix_rhs(&keybinds.keybinds.help), key),
+-                    (" keybinds".to_owned(), base),
++                    (" TAB ".to_owned(), mode_style),
++                    (" 1–0 / Shift+1–0".to_owned(), key),
++                    (" jump  ".to_owned(), base),
++                    ("esc".to_owned(), key),
++                    (" cancel".to_owned(), base),
++                ]);
++            }
++            ClientShellMode::Navigate | ClientShellMode::JumpAgent => {
++                let label = if mode == ClientShellMode::Navigate {
++                    " NAVIGATE "
++                } else {
++                    " AGENT "
++                };
++                segments.extend([
++                    (label.to_owned(), mode_style),
++                    (" j/k ↑/↓".to_owned(), key),
++                    (" move  ".to_owned(), base),
++                    ("enter".to_owned(), key),
++                    (" select ".to_owned(), base),
++                    (" 1–0 / Shift+1–0".to_owned(), key),
++                    (" jump  ".to_owned(), base),
++                    ("esc".to_owned(), key),
++                    (" cancel".to_owned(), base),
+                 ]);
+             }
+             ClientShellMode::Resize => {
+@@ -230,6 +250,8 @@ pub(super) fn render_mode_bar(
+ }
+
+ pub(super) struct ShellRenderState<'a> {
++    pub(super) jump_mode: ClientShellMode,
++    pub(super) selected_agent: Option<&'a aggregate_navigation::AggregateAgentTarget>,
+     pub(super) machine_diagnostics: &'a super::machine_diagnostics::MachineDiagnostics,
+     pub(super) endpoints: &'a [ClientShellEndpoint],
+     pub(super) active_endpoint_id: &'a ClientEndpointId,
+@@ -318,28 +340,30 @@ pub(super) fn render_shell(
+             state.tab_scroll,
+             state.reveal_focused_tab,
+             state.tab_drag_insert_index,
++            state.jump_mode == ClientShellMode::JumpTab,
+             &mut hits,
+         );
+     }
+-    if !config.mouse_capture {
+-        hits.sidebar_divider = Rect::default();
+-        hits.sidebar_section_divider = Rect::default();
+-        hits.workspace_scrollbar = Rect::default();
+-        hits.agent_scrollbar = Rect::default();
+-        hits.agent_sort_toggle = Rect::default();
+-        hits.new_workspace = Rect::default();
+-        hits.machines.clear();
+-        hits.workspaces.clear();
+-        hits.agents.clear();
+-        hits.endpoint_agents.clear();
+-        hits.tab_scroll_left = Rect::default();
+-        hits.tab_scroll_right = Rect::default();
+-        hits.new_tab = Rect::default();
+-        hits.pane_splits.clear();
+-    }
+     hits
+ }
+
++pub(super) fn clear_mouse_hits(hits: &mut ShellHitMap) {
++    hits.sidebar_divider = Rect::default();
++    hits.sidebar_section_divider = Rect::default();
++    hits.workspace_scrollbar = Rect::default();
++    hits.agent_scrollbar = Rect::default();
++    hits.agent_sort_toggle = Rect::default();
++    hits.new_workspace = Rect::default();
++    hits.machines.clear();
++    hits.workspaces.clear();
++    hits.agents.clear();
++    hits.endpoint_agents.clear();
++    hits.tab_scroll_left = Rect::default();
++    hits.tab_scroll_right = Rect::default();
++    hits.new_tab = Rect::default();
++    hits.pane_splits.clear();
++}
++
+ pub(super) fn put_right_text(buffer: &mut Buffer, area: Rect, y: u16, text: &str, style: Style) {
+     let width = display_width(text).min(area.width);
+     put_text(
+diff --git a/src/client/shell/sidebar.rs b/src/client/shell/sidebar.rs
+index 46c3a1a06cbe771dbf62cfded37f1b411ce7d0aa..4056ae84ff632d39a5813d8b0e5610fbb21f6df6 100644
+--- a/src/client/shell/sidebar.rs
++++ b/src/client/shell/sidebar.rs
+@@ -4,7 +4,9 @@ use ratatui::{
+     widgets::{Paragraph, Widget},
+ };
+
+-fn workspace_selection_background(palette: &Palette) -> ratatui::style::Color {
++pub(in crate::client::shell) fn workspace_selection_background(
++    palette: &Palette,
++) -> ratatui::style::Color {
+     if palette.selection_bg == ratatui::style::Color::Reset {
+         palette.active_row_bg
+     } else {
+@@ -331,6 +333,7 @@ pub(crate) fn render_sidebar(
+             workspace.focused,
+             selected,
+             state.selected_workspace_id.is_some(),
++            state.jump_mode == ClientShellMode::Navigate && entry_position < jump_numbers::LIMIT,
+             dragged,
+             palette,
+         );
+@@ -436,6 +439,8 @@ pub(crate) fn render_sidebar(
+         snapshot,
+         config,
+         state.agent_scroll,
++        state.jump_mode == ClientShellMode::JumpAgent,
++        state.selected_agent,
+         hits,
+     );
+
+@@ -699,6 +704,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
+     focused: bool,
+     selected: bool,
+     navigating: bool,
++    numbered: bool,
+     dragged: bool,
+     palette: &Palette,
+ ) {
+@@ -750,6 +756,12 @@ pub(in crate::client::shell) fn render_workspace_rows(
+         } else {
+             palette.overlay0
+         });
++        let margin = if numbered && row_index == 0 {
++            jump_numbers::GUTTER
++        } else {
++            2
++        };
++        let width = area.right().saturating_sub(margin).saturating_sub(x);
+         let spans = crate::ui::resolved_token_spans(
+             row,
+             (
+@@ -761,12 +773,9 @@ pub(in crate::client::shell) fn render_workspace_rows(
+             secondary_style,
+             Style::default().fg(palette.overlay1),
+             palette,
+-            area.right().saturating_sub(2).saturating_sub(x) as usize,
+-        );
+-        Paragraph::new(Line::from(spans)).render(
+-            Rect::new(x, y, area.right().saturating_sub(2).saturating_sub(x), 1),
+-            buffer,
++            width as usize,
+         );
++        Paragraph::new(Line::from(spans)).render(Rect::new(x, y, width, 1), buffer);
+     }
+
+     let background = if selected {
+diff --git a/src/client/shell/state.rs b/src/client/shell/state.rs
+index 5a732920c22fd6cde39f8a2193b560a2149068f4..196520302394bca49c1c17ea7c36e35e58e4f25c 100644
+--- a/src/client/shell/state.rs
++++ b/src/client/shell/state.rs
+@@ -271,6 +271,8 @@ pub(crate) struct ClientShellInput {
+ pub(super) enum ClientShellMode {
+     Terminal,
+     Prefix,
++    JumpAgent,
++    JumpTab,
+     Navigate,
+     Resize,
+     Copy,
+@@ -901,6 +903,7 @@ pub(crate) struct ClientShellState {
+     pub(super) collapsed_endpoints: HashSet<ClientEndpointId>,
+     pub(super) mode: ClientShellMode,
+     pub(super) navigate_workspace_id: Option<WorkspaceNavigationTarget>,
++    pub(super) selected_agent: Option<aggregate_navigation::AggregateAgentTarget>,
+     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
+     pub(super) reveal_navigation_workspace: bool,
+     pub(super) overlay: Option<ClientShellOverlay>,
+@@ -1075,6 +1078,7 @@ impl ClientShellState {
+             collapsed_endpoints: HashSet::new(),
+             mode: ClientShellMode::Terminal,
+             navigate_workspace_id: None,
++            selected_agent: None,
+             pending_workspace_highlight: None,
+             reveal_navigation_workspace: false,
+             overlay,
+@@ -1402,7 +1406,11 @@ impl ClientShellState {
+             } else if active_keymap_changed
+                 && matches!(
+                     self.mode,
+-                    ClientShellMode::Prefix | ClientShellMode::Navigate | ClientShellMode::Resize
++                    ClientShellMode::Prefix
++                        | ClientShellMode::Navigate
++                        | ClientShellMode::Resize
++                        | ClientShellMode::JumpAgent
++                        | ClientShellMode::JumpTab
+                 )
+             {
+                 self.mode = ClientShellMode::Terminal;
+diff --git a/src/client/shell/tabs.rs b/src/client/shell/tabs.rs
+index 3fdcf7dcf8951b2831e7cddd7a1208249fad644b..8dfafe043d55d0e7aa85273a4fe40ecb6559a1d0 100644
+--- a/src/client/shell/tabs.rs
++++ b/src/client/shell/tabs.rs
+@@ -12,6 +12,7 @@ pub(crate) fn render_tab_bar(
+     tab_scroll: &mut usize,
+     reveal_focused_tab: &mut bool,
+     tab_drag_insert_index: Option<usize>,
++    numbered: bool,
+     hits: &mut ShellHitMap,
+ ) {
+     let palette = &config.palette;
+@@ -21,11 +22,23 @@ pub(crate) fn render_tab_bar(
+         .iter()
+         .filter(|tab| Some(tab.workspace_id.as_str()) == snapshot.focused_workspace_id.as_deref())
+         .collect::<Vec<_>>();
++    // Keep the label's normal two spaces of right padding before the digit.
++    let extra = |index: usize| {
++        if numbered && index < jump_numbers::LIMIT {
++            2 + u16::from(index >= 9)
++        } else {
++            0
++        }
++    };
+     let desired_widths = tabs
+         .iter()
+-        .map(|tab| {
++        .enumerate()
++        .map(|(index, tab)| {
+             let label = tab_label(tab);
+-            display_width(&label).saturating_add(4).max(MIN_TAB_WIDTH)
++            display_width(&label)
++                .saturating_add(4)
++                .max(MIN_TAB_WIDTH)
++                .saturating_add(extra(index))
+         })
+         .collect::<Vec<_>>();
+     let content = tab_bar_content_area(snapshot, area);
+@@ -114,7 +127,9 @@ pub(crate) fn render_tab_bar(
+         } else {
+             Style::default().fg(palette.overlay0).bg(palette.surface0)
+         };
+-        let padding = width.saturating_sub(display_width(&name));
++        let padding = width
++            .saturating_sub(extra(index))
++            .saturating_sub(display_width(&name));
+         let left = padding / 2;
+         let text = format!(
+             "{empty:left$}{name}{empty:right_padding$}",
+@@ -122,7 +137,13 @@ pub(crate) fn render_tab_bar(
+             left = left as usize,
+             right_padding = padding.saturating_sub(left) as usize,
+         );
+-        put_text(buffer, rect.x, rect.y, rect.width, &text, style);
++        let label_width = if extra(index) > 0 {
++            buffer.set_style(rect, style);
++            width.saturating_sub(2 + extra(index))
++        } else {
++            width
++        };
++        put_text(buffer, rect.x, rect.y, label_width, &text, style);
+         hits.tabs.push((rect, tab.tab_id.clone()));
+         first_visible.get_or_insert(index);
+         last_visible = Some(index);
+diff --git a/src/client/shell/tests/endpoints.rs b/src/client/shell/tests/endpoints.rs
+index c0a7e52356d15d1c029ab62670c4389aa5fc1d81..5f563ee6300da52f8c817c9f039bf3694fa0210b 100644
+--- a/src/client/shell/tests/endpoints.rs
++++ b/src/client/shell/tests/endpoints.rs
+@@ -2,6 +2,8 @@ use super::*;
+
+ #[path = "workspace_navigation.rs"]
+ mod workspace_navigation;
++#[path = "numbered_jumps.rs"]
++mod numbered_jumps;
+ use crate::client::endpoint::{
+     ClientEndpointId, ClientEndpointStatus, ProfileId, SavedSshEndpoint,
+ };
+diff --git a/src/client/shell/tests/numbered_jumps.rs b/src/client/shell/tests/numbered_jumps.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..64032fb4e7526adf8ed94c771d67154b32a34a43
+--- /dev/null
++++ b/src/client/shell/tests/numbered_jumps.rs
+@@ -0,0 +1,319 @@
++use super::*;
++use crate::api::schema::Method;
++
++fn jump_state() -> ClientShellState {
++    let mut snapshot = snapshot();
++    snapshot.workspaces[0].label = "a very long workspace name with wide characters 東京".into();
++    let mut second = snapshot.workspaces[0].clone();
++    second.workspace_id = "other".into();
++    second.number = 2;
++    second.focused = false;
++    snapshot.workspaces.push(second);
++    let mut tab = snapshot.tabs[0].clone();
++    tab.tab_id = "other-tab".into();
++    tab.label = "editor".into();
++    tab.number = 2;
++    tab.focused = false;
++    snapshot.tabs.push(tab);
++    let mut pane = snapshot.panes[0].clone();
++    pane.pane_id = "other-pane".into();
++    pane.focused = false;
++    snapshot.panes.push(pane);
++    let mut other = agent("other", AgentStatus::Idle, 2);
++    other.pane_id = "other-pane".into();
++    other.focused = false;
++    snapshot.agents = vec![agent("first", AgentStatus::Idle, 1), other];
++    snapshot.agent_view_label = Some("custom".into());
++    snapshot.agent_order = vec!["other-pane".into(), "pane_1".into()];
++    let config = toml::from_str::<Config>(
++        r#"
++        [keys]
++        navigate_workspace_down = ["down", "j"]
++        navigate_workspace_up = ["up", "k"]
++        navigate_pane_down = "ctrl+j"
++        navigate_pane_up = "ctrl+k"
++    "#,
++    )
++    .unwrap();
++    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
++    state.set_snapshot(Box::new(snapshot));
++    state.set_pane_surface(surface());
++    state
++}
++
++fn enter(state: &mut ClientShellState, key: u8) -> Buffer {
++    let input = state.handle_input_bytes(&[0x02, key]);
++    assert!(input.actions.is_empty() && input.requests.is_empty());
++    state.compose(120, 40).unwrap().to_ratatui_buffer().unwrap()
++}
++
++fn large_list() -> ClientShellState {
++    let mut snapshot = snapshot();
++    snapshot.agents.push(agent("first", AgentStatus::Idle, 1));
++    for number in 2..=21 {
++        let mut workspace = snapshot.workspaces[0].clone();
++        workspace.workspace_id = format!("ws_{number}");
++        workspace.label = "long workspace name with wide characters 東京".into();
++        workspace.focused = false;
++        workspace.number = number;
++        snapshot.workspaces.push(workspace);
++        let mut tab = snapshot.tabs[0].clone();
++        tab.tab_id = format!("tab_{number}");
++        tab.number = number;
++        tab.label = "editor".into();
++        tab.focused = false;
++        snapshot.tabs.push(tab);
++        let mut pane = snapshot.panes[0].clone();
++        pane.pane_id = format!("pane_{number}");
++        pane.focused = false;
++        snapshot.agents.push(ClientShellAgent {
++            pane_id: pane.pane_id.clone(),
++            focused: false,
++            ..agent("other", AgentStatus::Idle, 1)
++        });
++        snapshot.panes.push(pane);
++    }
++    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
++    state.set_snapshot(Box::new(snapshot));
++    state.set_pane_surface(surface());
++    state
++}
++
++#[test]
++fn all_twenty_positions_accept_key_reports_and_german_text() {
++    for (list, target) in [
++        ("\x02w", "ws"),
++        ("\x02a", "pane"),
++        ("\x02t", "tab"),
++        ("\x02", "tab"),
++    ] {
++        let mut state = large_list();
++        for (index, (digit, symbol)) in "1234567890".chars().zip("!\"§$%&/()=".chars()).enumerate()
++        {
++            let report = format!("\x1b[{}:{};2u", digit as u32, symbol as u32);
++            for (key, number) in [
++                (digit.to_string(), index + 1),
++                (report, index + 11),
++                (symbol.to_string(), index + 11),
++            ] {
++                state.handle_input_bytes(list.as_bytes());
++                let result = state.handle_input_bytes(key.as_bytes());
++                let [ClientShellAction::Endpoint { request, .. }] = &result.actions[..] else {
++                    panic!("no jump for {list:?} {key:?}");
++                };
++                let id = match &request.method {
++                    Method::WorkspaceFocus(row) => &row.workspace_id,
++                    Method::PaneFocus(row) => &row.pane_id,
++                    Method::TabFocus(row) => &row.tab_id,
++                    _ => panic!("unexpected jump action"),
++                };
++                assert_eq!(*id, format!("{target}_{number}"), "{list:?} {key:?}");
++                assert_eq!(state.mode, ClientShellMode::Terminal);
++            }
++        }
++    }
++}
++
++#[test]
++fn double_digits_align_without_overwriting_labels_or_the_next_entry() {
++    for key in [b'w', b'a', b't'] {
++        let mut state = large_list();
++        state.handle_input_bytes(&[0x02, key]);
++        let buffer = state
++            .compose(340, 180)
++            .unwrap()
++            .to_ratatui_buffer()
++            .unwrap();
++        for number in [10, 11, 19, 20, 21] {
++            let index = number - 1;
++            let rect = match key {
++                b'w' => state.hits.workspaces[index].rect,
++                b'a' => state.hits.agents[index].0,
++                _ => state.hits.tabs[index].0,
++            };
++            let text = (rect.x..rect.right())
++                .map(|x| buffer[(x, rect.y)].symbol())
++                .collect::<String>();
++            if number <= 20 {
++                assert!(text.ends_with(&format!("  {number} ")), "{text:?}");
++                if key == b't' {
++                    assert!(text.contains("editor"));
++                }
++            } else {
++                assert!(!text.ends_with("21 "));
++            }
++        }
++    }
++}
++
++#[test]
++fn shifted_jump_can_override_the_agent_preview_and_missing_entries_stay_open() {
++    let mut state = large_list();
++    state.handle_input_bytes(b"\x02a\x1b[B");
++    let result = state.handle_input_bytes(b"\x1b[48;2u");
++    assert!(
++        matches!(&result.actions[..], [ClientShellAction::Endpoint { request, .. }]
++        if matches!(&request.method, Method::PaneFocus(target) if target.pane_id == "pane_20"))
++    );
++    let mut state = jump_state();
++    state.handle_input_bytes(b"\x02a");
++    for key in ["0", "\x1b[48;2u", "="] {
++        let result = state.handle_input_bytes(key.as_bytes());
++        assert!(result.actions.is_empty() && result.requests.is_empty());
++        assert_eq!(state.mode, ClientShellMode::JumpAgent);
++    }
++}
++
++#[test]
++fn movement_only_previews_and_enter_or_digit_commits() {
++    for (list, confirm, expected) in [
++        (b'w', b'\r', "other"),
++        (b'w', b'1', "ws_1"),
++        (b'a', b'\r', "other-pane"),
++        (b'a', b'2', "pane_1"),
++    ] {
++        let mut state = jump_state();
++        enter(&mut state, list);
++        for (movement, selected) in [(b'j', true), (b'k', false), (b'j', true)] {
++            let input = state.handle_input_bytes(&[movement]);
++            assert!(input.repaint && input.actions.is_empty() && input.requests.is_empty());
++            let buffer = state.compose(120, 40).unwrap().to_ratatui_buffer().unwrap();
++            let (rect, number) = if list == b'w' {
++                (state.hits.workspaces[1].rect, "2")
++            } else {
++                (state.hits.agents[0].0, "1")
++            };
++            assert_eq!(buffer[(rect.right() - 2, rect.y)].symbol(), number);
++            assert_eq!(
++                buffer[(rect.x, rect.y)].bg == state.config.palette.selection_bg,
++                selected
++            );
++        }
++        let result = state.handle_input_bytes(&[confirm]);
++        assert_eq!(state.mode, ClientShellMode::Terminal);
++        let [ClientShellAction::Endpoint { request, .. }] = &result.actions[..] else {
++            panic!("expected exactly one focus request");
++        };
++        match (&request.method, list) {
++            (Method::WorkspaceFocus(target), b'w') => assert_eq!(target.workspace_id, expected),
++            (Method::PaneFocus(target), b'a') => assert_eq!(target.pane_id, expected),
++            _ => panic!("wrong selection"),
++        }
++    }
++}
++
++#[test]
++fn preview_follows_the_agent_when_the_order_changes() {
++    let mut state = jump_state();
++    enter(&mut state, b'a');
++    state.handle_input_bytes(b"k");
++    let mut next = state.snapshot.clone().unwrap();
++    next.agent_order.reverse();
++    state.set_snapshot(next);
++    let result = state.handle_input_bytes(b"\r");
++    assert!(
++        matches!(&result.actions[..], [ClientShellAction::Endpoint { request, .. }]
++        if matches!(&request.method, Method::PaneFocus(target) if target.pane_id == "other-pane"))
++    );
++}
++
++#[test]
++fn agent_preview_scrolls_past_the_ninth_agent_without_switching_machines() {
++    let (mut state, remote) = state_with_scrollable_agents();
++    state.handle_input_bytes(b"\x02a");
++    for _ in 0..10 {
++        let input = state.handle_input_bytes(b"\x1b[B");
++        assert!(input.actions.is_empty() && input.requests.is_empty());
++    }
++    let buffer = state.compose(100, 28).unwrap().to_ratatui_buffer().unwrap();
++    let (rect, _, _) = state
++        .hits
++        .endpoint_agents
++        .iter()
++        .find(|(_, endpoint, pane)| endpoint == &remote && pane == "pane_3")
++        .unwrap();
++    assert_eq!(buffer[(rect.x, rect.y)].symbol(), "›");
++    let cancel = state.handle_input_bytes(b"\x1b");
++    assert!(cancel.actions.is_empty() && cancel.requests.is_empty());
++    assert_eq!(state.mode, ClientShellMode::Terminal);
++}
++
++#[test]
++fn numbers_match_the_destination_and_only_appear_in_the_selected_list() {
++    for key in [b'w', b'a', b't'] {
++        let mut state = jump_state();
++        let buffer = enter(&mut state, key);
++        let workspace = state.hits.workspaces[1].rect;
++        let agent = state.hits.agents[1].0;
++        let tab = state.hits.tabs[1].0;
++        for (kind, rect) in [(b'w', workspace), (b'a', agent), (b't', tab)] {
++            let right = rect.right();
++            assert_ne!(buffer[(rect.x, rect.y)].symbol(), "2");
++            assert_eq!(buffer[(right - 2, rect.y)].symbol() == "2", kind == key);
++            if kind == key {
++                for offset in [1, 3, 4] {
++                    assert_eq!(buffer[(right - offset, rect.y)].symbol(), " ");
++                }
++            }
++        }
++        let input = state.handle_input_bytes(b"2");
++        assert_eq!(state.mode, ClientShellMode::Terminal);
++        let [ClientShellAction::Endpoint { request, .. }] = &input.actions[..] else {
++            panic!("expected a focus request for {key}");
++        };
++        match (&request.method, key) {
++            (Method::WorkspaceFocus(target), b'w') => assert_eq!(target.workspace_id, "other"),
++            (Method::PaneFocus(target), b'a') => assert_eq!(target.pane_id, "pane_1"),
++            (Method::TabFocus(target), b't') => assert_eq!(target.tab_id, "other-tab"),
++            _ => panic!("wrong jump for {key}"),
++        }
++    }
++}
++
++#[test]
++fn missing_target_and_escape_do_not_send_input_or_leave_numbers() {
++    for key in [b'w', b'a', b't'] {
++        let mut state = jump_state();
++        let before = state.compose(120, 40).unwrap().to_ratatui_buffer().unwrap();
++        enter(&mut state, key);
++        for bytes in [b"9", b"\x1b"] {
++            let input = state.handle_input_bytes(bytes);
++            assert!(input.actions.is_empty() && input.requests.is_empty());
++        }
++        assert_eq!(state.mode, ClientShellMode::Terminal);
++        let after = state.compose(120, 40).unwrap().to_ratatui_buffer().unwrap();
++        assert_eq!(before, after);
++    }
++}
++
++#[test]
++fn bottom_tab_bar_keeps_its_numbers_without_mouse_capture() {
++    let mut state = jump_state();
++    state.config.tab_bar_position = TabBarPositionConfig::Bottom;
++    state.config.mouse_capture = false;
++    let buffer = enter(&mut state, b't');
++    let tab = state.hits.tabs[1].0;
++    let text = (tab.x..tab.right())
++        .map(|x| buffer[(x, tab.y)].symbol())
++        .collect::<String>();
++    assert_eq!(text.trim_start(), "editor  2 ");
++}
++
++#[test]
++fn compact_sidebar_preserves_the_status_icon_before_the_digit() {
++    for key in [b'w', b'a'] {
++        let mut state = jump_state();
++        state.sidebar_collapsed = true;
++        let before = state.compose(120, 40).unwrap().to_ratatui_buffer().unwrap();
++        let buffer = enter(&mut state, key);
++        let rect = if key == b'w' {
++            state.hits.workspaces[1].rect
++        } else {
++            state.hits.agents[1].0
++        };
++        let last = (rect.right() - 1, rect.y);
++        assert_eq!(buffer[(rect.x, rect.y)].symbol(), before[last].symbol());
++        assert_eq!(buffer[(rect.x + 1, rect.y)].symbol(), " ");
++        assert_eq!(buffer[last].symbol(), "2");
++    }
++}

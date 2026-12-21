@@ -1,8 +1,8 @@
 """Run with python3 -m unittest discover -s '!tests' -p 'test_herdr_local_postinstall.py'.
 
 Runs the mise postinstall hook of herdr as a process. Stubs replace curl,
-rustup, cargo, and zig, so no download or compilation takes place. A small test patch
-replaces pane-mute.patch, so these tests do not depend on the Herdr source.
+rustup, cargo, and zig, so no download or compilation takes place. Test patches
+replace both client patches, so these tests do not depend on the Herdr source.
 """
 
 import hashlib
@@ -31,6 +31,16 @@ TEST_PATCH = textwrap.dedent("""\
     +    sound_unless_muted();
      }
     """)
+
+JUMP_PATCH = textwrap.dedent("""\
+    diff --git a/src/jump.rs b/src/jump.rs
+    new file mode 100644
+    --- /dev/null
+    +++ b/src/jump.rs
+    @@ -0,0 +1 @@
+    +fn jump() {}
+    """)
+PATCH_HASH = hashlib.sha256((TEST_PATCH + JUMP_PATCH).encode()).hexdigest()
 
 # Each stub appends one line per call to $STUB_LOG.
 CURL_STUB = """\
@@ -74,6 +84,10 @@ echo "cargo $* (in $PWD)" >>"$STUB_LOG"
 command -v rustc >/dev/null 2>&1 || { echo "error: could not execute process rustc -vV" >&2; exit 101; }
 case "$1" in
     test)
+        if [ "$5" = "::numbered_jumps::" ]; then
+            test -s src/jump.rs || exit 101
+            STUB_TEST_COUNT=${STUB_JUMP_COUNT:-3}
+        fi
         [ -z "${STUB_TEST_FAILS:-}" ] || { echo "test result: FAILED. 4 passed; 1 failed"; exit 101; }
         echo "test result: ok. ${STUB_TEST_COUNT:-5} passed; 0 failed; 0 ignored"
         ;;
@@ -105,6 +119,7 @@ class PostinstallHookTests(unittest.TestCase):
         shutil.copy(HOOK, self.hook)
         self.patch_file = self.hook_directory / "pane-mute.patch"
         self.patch_file.write_text(TEST_PATCH)
+        (self.hook_directory / "numbered-jumps.patch").write_text(JUMP_PATCH)
 
         self.install_directory = self.root / "mise data/installs/herdr" / VERSION
         self.install_directory.mkdir(parents=True)
@@ -190,16 +205,17 @@ class PostinstallHookTests(unittest.TestCase):
         self.assertIn("sound_unless_muted();", installed)
         self.assertNotIn("#     sound();", installed)
         self.assertTrue(os.access(self.binary, os.X_OK))
-        patch_hash = hashlib.sha256(TEST_PATCH.encode()).hexdigest()
         self.assertEqual(self.stamp.read_text(),
-                         f"upstream_version={VERSION}\npatch_sha256={patch_hash}\n")
+                         f"upstream_version={VERSION}\npatch_sha256={PATCH_HASH}\n")
         calls = self.stub_calls()
         self.assertEqual(calls[0], f"curl {SOURCE_URL}")
         cargo_calls = [call for call in calls if call.startswith("cargo ")]
-        self.assertEqual(len(cargo_calls), 2)
+        self.assertEqual(len(cargo_calls), 3)
         self.assertTrue(cargo_calls[0].startswith(
             "cargo test --locked --bin herdr notification_policy::pane_mute_tests:: (in "))
-        self.assertTrue(cargo_calls[1].startswith("cargo build --release --locked --bin herdr (in "))
+        self.assertTrue(cargo_calls[1].startswith(
+            "cargo test --locked --bin herdr ::numbered_jumps:: (in "))
+        self.assertTrue(cargo_calls[2].startswith("cargo build --release --locked --bin herdr (in "))
         self.assertEqual(sorted(path.name for path in self.install_directory.iterdir()),
                          ["herdr", "herdr-local.stamp"])
         self.assert_no_build_folder_left()
@@ -210,7 +226,7 @@ class PostinstallHookTests(unittest.TestCase):
         result = self.run_hook()
 
         self.assert_previous_executable_intact(result)
-        self.assertIn('step "apply pane-mute.patch" failed for Herdr 0.9.9', result.stderr)
+        self.assertIn('step "apply client patches" failed for Herdr 0.9.9', result.stderr)
         self.assertFalse([call for call in self.stub_calls() if call.startswith("cargo ")])
 
     def test_build_failure_keeps_the_previous_executable(self):
@@ -233,6 +249,13 @@ class PostinstallHookTests(unittest.TestCase):
                 self.assertIn('step "run the pane mute tests" failed for Herdr 0.9.9', result.stderr)
                 self.assertFalse([call for call in self.stub_calls() if call.startswith("cargo build")])
 
+    def test_missing_jump_tests_keep_the_previous_executable(self):
+        self.write_tarball(UPSTREAM_MAIN)
+        result = self.run_hook(STUB_JUMP_COUNT="0")
+        self.assert_previous_executable_intact(result)
+        self.assertIn('step "run the numbered jump tests" failed', result.stderr)
+        self.assertFalse(any(call.startswith("cargo build") for call in self.stub_calls()))
+
     def test_binary_that_reports_another_version_keeps_the_previous_executable(self):
         self.write_tarball(UPSTREAM_MAIN)
 
@@ -249,9 +272,8 @@ class PostinstallHookTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotEqual(self.patch_file.read_text(), TEST_PATCH)
-        patch_hash = hashlib.sha256(TEST_PATCH.encode()).hexdigest()
         self.assertEqual(self.stamp.read_text(),
-                         f"upstream_version={VERSION}\npatch_sha256={patch_hash}\n")
+                         f"upstream_version={VERSION}\npatch_sha256={PATCH_HASH}\n")
 
     def test_failing_hash_command_keeps_the_previous_executable(self):
         self.write_tarball(UPSTREAM_MAIN)

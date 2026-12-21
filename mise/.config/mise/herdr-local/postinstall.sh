@@ -2,7 +2,7 @@
 
 # mise postinstall hook for herdr. mise first installs the upstream release
 # binary. This hook then builds the same upstream release from source with
-# pane-mute.patch and puts the patched binary in its place. See README.md.
+# both client patches and puts the patched binary in its place. See README.md.
 #
 # mise supplies MISE_TOOL_VERSION and MISE_TOOL_INSTALL_PATH. Any failure
 # exits non-zero. mise then keeps that version incomplete, so the previous
@@ -15,13 +15,13 @@
 set -eu
 
 hook_directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-patch_file="$hook_directory/pane-mute.patch"
+mute_patch="$hook_directory/pane-mute.patch"
+jump_patch="$hook_directory/numbered-jumps.patch"
 version="${MISE_TOOL_VERSION:-}"
 install_directory="${MISE_TOOL_INSTALL_PATH:-}"
 installed_binary="$install_directory/herdr"
 stamp_file="$install_directory/herdr-local.stamp"
 source_url="https://github.com/herdrdev/herdr/archive/refs/tags/v$version.tar.gz"
-patch_test_filter="notification_policy::pane_mute_tests::"
 
 work_directory=""
 staged_binary=""
@@ -84,7 +84,9 @@ sha256_of() {
 [ -n "$version" ] || fail "MISE_TOOL_VERSION is empty. Run this hook through mise install."
 [ -n "$install_directory" ] || fail "MISE_TOOL_INSTALL_PATH is empty. Run this hook through mise install."
 [ -x "$installed_binary" ] || fail "mise installed no executable at $installed_binary."
-[ -f "$patch_file" ] || fail "the patch $patch_file is missing. Run stow.fish to link the mise package."
+for patch_file in "$mute_patch" "$jump_patch"; do
+    [ -s "$patch_file" ] || fail "missing or empty patch $patch_file. Run stow.fish to link the mise package."
+done
 
 # ------------------------------------------------------------ prerequisites
 
@@ -109,9 +111,9 @@ export CARGO_TARGET_DIR
 
 # The build and the stamp use this copy, so a change to the patch during the
 # build cannot give the stamp a hash of a patch that was not applied.
-applied_patch="$work_directory/pane-mute.patch"
-cp "$patch_file" "$applied_patch" || fail "could not copy $patch_file."
-patch_hash=$(sha256_of "$applied_patch") || fail "could not calculate the SHA-256 hash of $patch_file."
+applied_patch="$work_directory/client.patch"
+cat "$mute_patch" "$jump_patch" >"$applied_patch" || fail "could not copy the client patches."
+patch_hash=$(sha256_of "$applied_patch") || fail "could not calculate the SHA-256 hash of the patches."
 
 # ------------------------------------------------------------------- source
 
@@ -126,10 +128,10 @@ tar -xzf "$work_directory/source.tar.gz" -C "$source_directory" --strip-componen
     fail "could not unpack $source_url"
 
 # git apply is all or nothing. An own repository keeps it inside this tree.
-start_step "apply pane-mute.patch"
+start_step "apply client patches"
 git init --quiet "$source_directory" || fail "git init failed in $source_directory"
 git -C "$source_directory" apply --whitespace=nowarn "$applied_patch" ||
-    fail "pane-mute.patch does not apply to Herdr $version. README.md, section \"Patch conflict\", tells you what to do."
+    fail "Client patches do not apply to Herdr $version. See README.md under Patch conflict."
 
 # ---------------------------------------------------------------- toolchain
 
@@ -166,13 +168,18 @@ run_cargo() {
 
 # -------------------------------------------------------------------- build
 
-start_step "run the pane mute tests"
-run_cargo test --locked --bin herdr "$patch_test_filter" >"$work_directory/test-output.txt" ||
-    { cat "$work_directory/test-output.txt" >&2; fail "cargo test reported a failure."; }
-cat "$work_directory/test-output.txt" >&2
-# cargo test exits 0 when the filter matches no test.
-grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed' "$work_directory/test-output.txt" ||
-    fail "cargo test ran no test that matches $patch_test_filter."
+run_patch_tests() {
+    start_step "run the $1 tests"
+    run_cargo test --locked --bin herdr "$2" >"$work_directory/test-output.txt" ||
+        { cat "$work_directory/test-output.txt" >&2; fail "cargo test reported a failure."; }
+    cat "$work_directory/test-output.txt" >&2
+    # cargo test exits 0 when the filter matches no test.
+    grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed' "$work_directory/test-output.txt" ||
+        fail "cargo test ran no test that matches $2."
+}
+
+run_patch_tests "pane mute" "notification_policy::pane_mute_tests::"
+run_patch_tests "numbered jump" "::numbered_jumps::"
 
 start_step "build the release"
 run_cargo build --release --locked --bin herdr || fail "cargo build --release failed."
