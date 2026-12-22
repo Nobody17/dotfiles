@@ -25,7 +25,7 @@ elixir = "latest"
 java = "temurin-17"
 # Preserve the Lua 5.1 series from Debian, using its latest patch release.
 # "5.1" selects the original release rather than the newest 5.1.x version.
-lua = "5.1.5"
+lua = "5.5.1"
 
 # shell and prompt
 starship = "latest"
@@ -36,7 +36,7 @@ usage = "latest"
 # release that mise selected from source. A failed hook keeps the previous
 # version selected. See herdr-local/README.md. zig is the build dependency;
 # keep it at the series that the Herdr release asks for.
-zig = "0.16"
+zig = "0.17"
 herdr = { version = "latest", depends = ["zig"], postinstall = 'sh "${MISE_CONFIG_FILE%/*}/herdr-local/postinstall.sh"' }
 
 # file and text tools
