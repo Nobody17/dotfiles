@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""Read Wayfinder maps and record decisions on the local Forgejo server."""
+
+import argparse
+import fcntl
+import graphlib
+import hashlib
+import http.client
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from urllib.parse import urlencode
+
+HOST = "192.168.1.94"
+PORT = 30142
+MAP_LABEL = "wayfinder:map"
+TYPES = {"wayfinder:" + name for name in ("grilling", "prototype", "research", "task")}
+MARKER = "<!-- wayfinder:resolution -->"
+DECISIONS = "Decisions so far"
+OUTSIDE = "Out of scope"
+LINK = re.compile(r"\[(?:\\.|[^\]\\])*\]\(([^)\s]+)\)")
+ENTRY = re.compile(r"^[ \t]*[-+*][ \t]+" + LINK.pattern + r"([^\r\n]*)", re.MULTILINE)
+
+
+class Failure(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def repository_name(origin):
+    prefixes = (f"ssh://git@{HOST}:30143/", f"http://{HOST}:{PORT}/")
+    for prefix in prefixes:
+        if origin.startswith(prefix):
+            repository = origin[len(prefix):].removesuffix(".git")
+            if all(re.fullmatch(r"[\w.-]+", part, re.ASCII) and part not in (".", "..")
+                   for part in repository.split("/")) and repository.count("/") == 1:
+                return repository
+    raise Failure("invalid_origin", "Expected a repository on the configured Forgejo server.")
+
+
+def command_output(arguments, error):
+    try:
+        value = subprocess.check_output(arguments, stderr=subprocess.DEVNULL,
+                                        timeout=15, text=True).strip()
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        value = ""
+    if not value:
+        raise Failure("setup", error)
+    return value
+
+
+def transport(token):
+    def request(method, path, payload=None):
+        connection = http.client.HTTPConnection(HOST, PORT, timeout=15)
+        try:
+            headers = {"Authorization": f"token {token}", "Content-Type": "application/json"}
+            body = json.dumps(payload) if payload is not None else None
+            connection.request(method, "/api/v1" + path, body=body, headers=headers)
+            response = connection.getresponse()
+            if not 200 <= response.status < 300:
+                raise Failure("http_error", f"Forgejo returned HTTP {response.status} for {method} {path}.")
+            content = response.read()
+            return json.loads(content) if content else None
+        except (OSError, http.client.HTTPException, ValueError):
+            raise Failure("connection", f"No valid response for {method} {path}.") from None
+        finally:
+            connection.close()
+    return request
+
+
+class Forgejo:
+    def __init__(self, repository, request):
+        self.repository = repository
+        self.request = request
+        self.issues = f"/repos/{repository}/issues"
+
+    def pages(self, path="", **filters):
+        seen = set()
+        page = 1
+        while True:
+            query = urlencode(dict(filters, page=page, limit=50))
+            items = self.request("GET", f"{self.issues}{path}?{query}")
+            if not isinstance(items, list):
+                raise Failure("incomplete", f"Expected a list for {path or 'issues'}.")
+            if not items:
+                return
+            for item in items:
+                if item["id"] in seen:
+                    raise Failure("incomplete", "Repeated pagination result. Refresh the map.")
+                seen.add(item["id"])
+                yield item
+            page += 1
+
+    def issue(self, number):
+        return self.request("GET", f"{self.issues}/{number}")
+
+    def dependencies(self, number):
+        return [describe(item) for item in self.pages(f"/{number}/dependencies")]
+
+
+def sections(body, heading):
+    pattern = r"^## " + re.escape(heading) + r"[ \t]*\r?$"
+    for match in re.finditer(pattern, body, re.MULTILINE):
+        remainder = body[match.end():]
+        yield re.split(r"^##[ \t]+", remainder, maxsplit=1, flags=re.MULTILINE)[0]
+
+
+def section_links(body, heading):
+    return [link for section in sections(body, heading) for link in LINK.findall(section)]
+
+
+def labels(issue):
+    return {label["name"] for label in issue["labels"] or []}
+
+
+def describe(issue):
+    address = issue["html_url"]
+    state = issue["state"]
+    if not address or state not in ("open", "closed"):
+        raise Failure("incomplete", "Missing issue URL or unknown issue state.")
+    return {"number": issue["number"], "url": address, "title": issue["title"], "state": state}
+
+
+def find_children(issues, selected, maps, warnings):
+    known = {item["html_url"] for item in maps}
+    for issue in issues:
+        tags = labels(issue)
+        if tags == {MAP_LABEL} or issue.get("pull_request"):
+            continue
+        links = section_links(issue.get("body") or "", "Map")
+        if (len(links) != 1 or links[0] not in known
+                or len(list(sections(issue.get("body") or "", "Map"))) != 1):
+            if tags & TYPES:
+                warnings.append(f"Invalid map link for {issue['title']} ({issue['html_url']}).")
+        elif links[0] == selected["html_url"]:
+            if len(tags) == 1 and tags <= TYPES:
+                yield issue
+            else:
+                warnings.append(f"Invalid ticket label for {issue['title']} ({issue['html_url']}).")
+
+
+def assignees(ticket):
+    return [person["login"] for person in ticket["assignees"] or []]
+
+
+def category(ticket, dependencies):
+    if ticket["state"] == "closed":
+        return "closed"
+    if assignees(ticket):
+        return "claimed"
+    if any(item["state"] == "open" for item in dependencies):
+        return "blocked"
+    return "ready"
+
+
+def overview(client, command, selected, children, warnings):
+    body = selected["body"]
+    indexed = set(section_links(body, OUTSIDE))
+    for section in sections(body, DECISIONS):
+        indexed.update(address for address, summary in ENTRY.findall(section))
+    addresses = {child["html_url"] for child in children}
+    tickets = []
+    for child in children:
+        ticket = describe(child)
+        dependencies = []
+        if command == "graph" or ticket["state"] == "open":
+            dependencies = client.dependencies(ticket["number"])
+            for dependency in dependencies:
+                dependency["external"] = dependency["url"] not in addresses
+        ticket.update(type=next(iter(labels(child))).split(":")[1],
+                      status=category(child, dependencies), assignees=assignees(child),
+                      dependencies=dependencies)
+        tickets.append(ticket)
+        if ticket["status"] == "closed" and ticket["url"] not in indexed:
+            warnings.append(f"Missing map entry for {ticket['title']} ({ticket['url']}).")
+    if command == "graph":
+        graph = {ticket["url"]: [item["url"] for item in ticket["dependencies"]
+                                 if not item["external"]] for ticket in tickets}
+        try:
+            graphlib.TopologicalSorter(graph).prepare()
+        except graphlib.CycleError as error:
+            warnings.append("Dependency cycle: " + " -> ".join(error.args[1]))
+    if command == "ready":
+        return {"tickets": [ticket for ticket in tickets if ticket["status"] == "ready"]}
+    if command == "status":
+        counts = Counter(ticket["status"] for ticket in tickets)
+        return {"introduction": re.split(r"^## Decisions so far\s*$", body, maxsplit=1,
+                                          flags=re.MULTILINE)[0],
+                    "counts": {name: counts[name] for name in ("closed", "claimed", "blocked", "ready")},
+                    "tickets": [ticket for ticket in tickets if ticket["status"] == "claimed"]}
+    return {"tickets": tickets}
+
+
+@contextmanager
+def map_lock(repository, number):
+    directory = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not os.path.isabs(directory):
+        raise Failure("lock_unavailable", "Set XDG_RUNTIME_DIR before writing.")
+    identity = f"{HOST}/{repository.lower()}/{number}"
+    name = hashlib.sha256(identity.encode()).hexdigest()
+    with ExitStack() as stack:
+        try:
+            path = Path(directory) / f"wayfinder-{name}.lock"
+            lock = stack.enter_context(path.open("a"))
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failure("lock_busy", "Another command is updating this map. Retry later.") from None
+        except OSError:
+            raise Failure("lock_unavailable", "Cannot lock the map.") from None
+        yield
+
+
+def claim(client, ticket, login, preview):
+    number = ticket["number"]
+    if ticket["state"] != "open":
+        raise Failure("closed", "The ticket is closed.")
+    if assignees(ticket):
+        raise Failure("already_assigned", "Ticket already assigned. Check status before continuing.")
+    if category(ticket, client.dependencies(number)) != "ready":
+        raise Failure("blocked", "The ticket has open prerequisites.")
+    if preview:
+        return ["Would assign to " + login]
+    try:
+        client.request("PATCH", f"{client.issues}/{number}", {"assignees": [login]})
+        updated = client.issue(number)
+    except Failure as error:
+        try:
+            observed = ", ".join(assignees(client.issue(number))) or "unassigned"
+        except Failure:
+            observed = "unknown"
+        raise Failure("uncertain_claim",
+                      f"{error} Observed assignment: {observed}. Verify ownership before work.") from None
+    if updated["state"] != "open" or assignees(updated) != [login]:
+        raise Failure("uncertain_claim", "Claim verification failed. Check Forgejo before work.")
+    return ["Assigned to " + login]
+
+
+def resolution_text(arguments):
+    try:
+        answer = Path(arguments.answer_file).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        raise Failure("invalid_answer", "Cannot read the UTF-8 answer file.") from None
+    summary = arguments.summary.strip()
+    if not answer or not summary or len(summary.splitlines()) != 1:
+        raise Failure("invalid_answer", "Give a nonempty answer and a one-line summary.")
+    return MARKER + "\n" + answer, summary
+
+
+def has_answer(comments, login, expected):
+    marked = [item for item in comments
+              if (item["body"].strip().splitlines() or [""])[0] == MARKER]
+    if not marked:
+        return False
+    if (len(marked) != 1 or marked[0]["user"]["login"] != login
+            or marked[0]["body"].strip().replace("\r\n", "\n") != expected):
+        raise Failure("conflict", "Check existing resolution comments before continuing.")
+    return True
+
+
+def updated_body(selected, ticket, summary):
+    body = selected["body"]
+    address = ticket["html_url"]
+    if selected["state"] != "open" or labels(selected) != {MAP_LABEL}:
+        raise Failure("invalid_map", "The map is closed or its label changed.")
+    if address in section_links(body, OUTSIDE):
+        raise Failure("conflict", "The ticket is out of scope.")
+    matches = list(sections(body, DECISIONS))
+    if len(matches) != 1:
+        raise Failure("conflict", "Expected one Decisions so far section.")
+    section = matches[0]
+    existing = [text for link, text in ENTRY.findall(section) if link == address]
+    if existing:
+        if existing != [": " + summary] or ticket["state"] == "open":
+            raise Failure("conflict", "Check the existing decision link and summary.")
+        return body
+    heading = re.search(r"^## Decisions so far[ \t]*\r?$", body, re.MULTILINE)
+    position = heading.end() + len(section)
+    title = re.sub(r"([\\\[\]])", r"\\\1", ticket["title"])
+    newline = "\r\n" if "\r\n" in body else "\n"
+    before = body[:position]
+    if not before.endswith("\n"):
+        before += newline
+    return before + f"- [{title}]({address}): {summary}" + newline + body[position:]
+
+
+def resolve(client, selected, ticket, login, arguments, steps):
+    answer, summary = resolution_text(arguments)
+    if assignees(ticket) != [login]:
+        raise Failure("not_owned", "The ticket must be assigned only to your account.")
+    number = ticket["number"]
+    path = f"/{number}/comments"
+
+    def answered():
+        return has_answer(client.pages(path), login, answer)
+
+    proposed = updated_body(selected, ticket, summary)
+    recorded = answered()
+    closed = ticket["state"] == "closed"
+    if closed and not recorded:
+        raise Failure("conflict", "Closed without a matching resolution. Review manually.")
+    if arguments.dry_run:
+        if not recorded:
+            steps.append("Would post the resolution comment")
+        if not closed:
+            steps.append("Would close the ticket")
+        if proposed != selected["body"]:
+            steps.append("Would index the decision: " + summary)
+        return
+    if not recorded:
+        try:
+            response = client.request("POST", client.issues + path, {"body": answer})
+        except Failure:
+            response = None
+        if not (response and has_answer([response], login, answer)) and not answered():
+            raise Failure("uncertain_comment", "Check the comment before retrying.")
+    steps.append("Resolution comment recorded")
+    if not closed:
+        try:
+            response = client.request("PATCH", f"{client.issues}/{number}", {"state": "closed"})
+        except Failure:
+            response = None
+        if not response or response.get("state") != "closed":
+            response = client.issue(number)
+        if response["state"] != "closed":
+            raise Failure("uncertain_closure", "Verify closure before retrying.")
+    steps.append("Ticket closed")
+    latest = client.issue(selected["number"])
+    closed_ticket = dict(ticket, state="closed")
+    proposed = updated_body(latest, closed_ticket, summary)
+    if proposed != latest["body"]:
+        try:
+            result = client.request("PATCH", f"{client.issues}/{latest['number']}", {"body": proposed})
+        except Failure:
+            result = None
+        if not result or result.get("body") != proposed:
+            saved = client.issue(selected["number"])
+            if updated_body(saved, closed_ticket, summary) != saved["body"]:
+                raise Failure("uncertain_map", "Verify the map entry before retrying.")
+    steps.append("Map entry verified")
+
+
+def execute(client, arguments, result):
+    command = arguments.command
+    issues = sorted((issue for issue in client.pages(type="issues", state="all")
+                     if not issue.get("pull_request")), key=lambda issue: issue["number"])
+    maps = [issue for issue in issues if labels(issue) == {MAP_LABEL}]
+    eligible = [issue for issue in maps if issue["state"] == "open"]
+    if command == "maps":
+        result["maps"] = [describe(issue) for issue in eligible]
+        return
+    if arguments.map is not None:
+        eligible = [issue for issue in eligible if issue["number"] == arguments.map]
+    if len(eligible) != 1:
+        raise Failure("map_selection", "Select one open map with --map NUMBER. Check origin and wayfinder maps.")
+    selected = eligible[0]
+    result["map"] = describe(selected)
+    if command in ("status", "ready", "graph"):
+        children = list(find_children(issues, selected, maps, result["warnings"]))
+        result.update(overview(client, command, selected, children, result["warnings"]))
+        return
+    login = client.request("GET", "/user").get("login")
+    if not isinstance(login, str) or not login.strip():
+        raise Failure("identity", "Forgejo did not return the authenticated login.")
+    result.update(dry_run=arguments.dry_run, steps=[])
+    with map_lock(client.repository, selected["number"]):
+        selected = client.issue(selected["number"])
+        ticket = client.issue(arguments.number)
+        if (selected["state"] != "open" or labels(selected) != {MAP_LABEL}
+                or ticket["number"] != arguments.number or selected["number"] != result["map"]["number"]
+                or not list(find_children([ticket], selected, [selected], result["warnings"]))):
+            raise Failure("membership", "Select a valid child of the open map.")
+        result["ticket"] = describe(ticket)
+        result["ticket"]["type"] = next(iter(labels(ticket))).split(":")[1]
+        if command == "claim":
+            result["steps"] = claim(client, ticket, login, arguments.dry_run)
+        else:
+            resolve(client, selected, ticket, login, arguments, result["steps"])
+            if not arguments.dry_run:
+                result["ticket"]["state"] = "closed"
+        if not result["steps"]:
+            result["steps"].append("Already resolved")
+
+
+def parse_arguments(arguments):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples
+  wayfinder maps
+  wayfinder ready --map 1 --json
+  wayfinder claim 2 --dry-run
+  wayfinder resolve 2 --answer-file answer.md --summary "Start with a scene." --dry-run
+
+Remove --dry-run to write. JSON includes repository, warnings and command
+results or an error code. Exit 75 means the map lock is busy. Retry later.
+After interruption check status and Forgejo. Once the previous session has
+stopped, continue its claim or unassign it in Forgejo. To resume a partial
+resolution verify uncertain writes first, then repeat with identical inputs.
+Avoid simultaneous edits from other machines or the web interface.""")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("maps", "status", "ready", "graph", "claim", "resolve"):
+        command = commands.add_parser(name)
+        command.add_argument("--json", action="store_true", help="print one JSON object")
+        if name != "maps":
+            command.add_argument("--map", type=int, metavar="NUMBER")
+        if name in ("claim", "resolve"):
+            command.add_argument("number", type=int, metavar="TICKET")
+            command.add_argument("--dry-run", action="store_true", help="preview without writing")
+        if name == "resolve":
+            command.add_argument("--answer-file", required=True)
+            command.add_argument("--summary", required=True)
+    return parser.parse_args(arguments)
+
+
+def reference(issue):
+    return f"{issue['title']} (#{issue['number']}) {issue['url']}"
+
+
+def display(result):
+    for warning in result["warnings"]:
+        print("Warning:", warning, file=sys.stderr)
+    if "error" in result:
+        print(result["error"], result["message"], file=sys.stderr)
+        for step in result.get("steps", []):
+            print(step, file=sys.stderr)
+        return
+    for item in result.get("maps", []):
+        print(reference(item))
+    if "map" in result:
+        print(reference(result["map"]))
+    if "counts" in result:
+        print(result["introduction"].rstrip())
+        print("  ".join(f"{name} {count}" for name, count in result["counts"].items()))
+    if "ticket" in result:
+        print(reference(result["ticket"]))
+    for step in result.get("steps", []):
+        print(step)
+    for ticket in result.get("tickets", []):
+        print(f"[{ticket['status']}] {reference(ticket)}")
+        for dependency in ticket["dependencies"]:
+            external = " external" if dependency["external"] else ""
+            print(f"  requires [{dependency['state']}{external}] {reference(dependency)}")
+
+
+def main(arguments=None):
+    options = parse_arguments(arguments)
+    result = {"command": options.command, "warnings": []}
+    try:
+        origin = command_output(["git", "remote", "get-url", "origin"], "Cannot read Git origin.")
+        repository = repository_name(origin)
+        result["repository"] = repository
+        token = command_output(["secret-tool", "lookup", "service", "forgejo", "host", HOST],
+                               "Cannot read the Forgejo token from the keyring.")
+        execute(Forgejo(repository, transport(token)), options, result)
+    except Failure as error:
+        result.update(error=error.code, message=str(error))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        result.update(error="incomplete", message="Invalid Forgejo data. Check any partial writes.")
+    if options.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        display(result)
+    if result.get("error") == "lock_busy":
+        return 75
+    return 1 if "error" in result else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
